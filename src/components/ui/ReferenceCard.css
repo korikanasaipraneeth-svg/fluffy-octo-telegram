@@ -5,7 +5,7 @@
 .jn-ref-card {
   background: var(--jn-card, #FFFFFF);
   border: 1px solid var(--jn-border, #E6E7EF);
-  border-radius: var(--jn-radius-card, 26px);
+  border-radius: var(--jn-radius-card, 20px);
   box-shadow: var(--jn-shadow-card);
   overflow: hidden;
   display: flex;

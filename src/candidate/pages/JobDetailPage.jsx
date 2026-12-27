@@ -119,13 +119,26 @@ export default function JobDetailPage() {
 
   const hasApplied = job ? appliedJobIds.has(job.id) : false;
 
+  const [savingJobIds, setSavingJobIds] = useState(() => new Set());
+
   const handleToggleSave = async (targetId) => {
+    if (savingJobIds.has(targetId)) return;
+    setSavingJobIds((prev) => new Set(prev).add(targetId));
     try {
-      await apiFetch(`/api/candidate/saved-jobs/${targetId}`, { method: 'POST' });
-      setJobs((prev) => prev.map((j) => (j.id === targetId ? { ...j, isSaved: !j.isSaved } : j)));
-      showToast('Updated saved jobs.');
+      const data = await apiFetch(`/api/candidate/saved-jobs/${targetId}`, { method: 'POST' });
+      const nextSaved = typeof data.saved === 'boolean' ? data.saved : undefined;
+      setJobs((prev) =>
+        prev.map((j) => (j.id === targetId ? { ...j, isSaved: nextSaved !== undefined ? nextSaved : !j.isSaved } : j))
+      );
+      showToast(nextSaved === false ? 'Job removed from saved jobs.' : 'Job saved successfully.');
     } catch (err) {
       showToast(err?.message || 'Could not update saved job.', 'error');
+    } finally {
+      setSavingJobIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 

@@ -2,13 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Bell,
+  Bookmark,
+  Briefcase,
+  Building2,
+  Calendar,
   ChevronDown,
+  FileText,
   Globe,
+  GraduationCap,
   Headphones,
+  LayoutDashboard,
   LogOut,
   Mail,
   Menu,
+  MessageSquare,
+  Settings,
   ShieldAlert,
+  Sparkles,
+  User,
   ArrowRight,
   X,
 } from 'lucide-react';
@@ -16,6 +27,22 @@ import { useCandidateAuth } from '../context/CandidateAuthContext';
 import PopupAdModal from '../../components/PopupAdModal';
 import SiteFooter from '../../components/SiteFooter';
 import '../candidate.css';
+
+const SIDEBAR_NAV = [
+  { to: '/candidate/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/candidate/profile', label: 'My Profile', icon: User },
+  { to: '/candidate/resume', label: 'Resume & AI Tools', icon: FileText },
+  { to: '/candidate/jobs', label: 'Find Jobs', icon: Briefcase },
+  { to: '/candidate/saved-jobs', label: 'Saved Jobs', icon: Bookmark },
+  { to: '/candidate/applications', label: 'My Applications', icon: FileText },
+  { to: '/candidate/companies', label: 'Companies', icon: Building2 },
+  { to: '/candidate/interviews', label: 'Interviews & Assessments', icon: Calendar },
+  { to: '/candidate/ai-tools', label: 'AI Career Tools', icon: Sparkles },
+  { to: '/candidate/career-development', label: 'Career Development', icon: GraduationCap },
+  { to: '/candidate/messages', label: 'Messages', icon: MessageSquare },
+  { to: '/candidate/notifications', label: 'Notifications', icon: Bell },
+  { to: '/candidate/settings', label: 'Settings', icon: Settings },
+];
 
 const PRIMARY_NAV = [
   { to: '/candidate/dashboard', label: 'Home' },
@@ -26,10 +53,13 @@ const PRIMARY_NAV = [
 ];
 
 const MORE_NAV = [
+  { to: '/candidate/saved-jobs', label: 'Saved Jobs' },
+  { to: '/candidate/ai-tools', label: 'AI Career Tools' },
+  { to: '/candidate/career-development', label: 'Career Development' },
   { to: '/candidate/companies', label: 'Companies' },
   { to: '/candidate/communication', label: 'Messages & Alerts' },
   { to: '/candidate/profile', label: 'My Profile' },
-  { to: '/candidate/account', label: 'Account & Support' },
+  { to: '/candidate/settings', label: 'Settings & Support' },
 ];
 
 const FOOTER_TABS = {
@@ -64,7 +94,35 @@ const FOOTER_TABS = {
 };
 
 export default function CandidateLayout() {
-  const { candidate, logout } = useCandidateAuth();
+  const { candidate, logout, apiFetch } = useCandidateAuth();
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const fetchUnread = () => {
+      if (!apiFetch) return;
+      apiFetch('/api/candidate/notifications/unread-count')
+        .then((d) => {
+          if (active) setUnreadNotifCount(Number(d?.unreadCount ?? 0));
+        })
+        .catch(() => {});
+    };
+    fetchUnread();
+    const interval = setInterval(fetchUnread, 15000);
+    const onUpdated = (e) => {
+      if (typeof e?.detail?.unreadCount === 'number') {
+        setUnreadNotifCount(e.detail.unreadCount);
+      } else {
+        fetchUnread();
+      }
+    };
+    window.addEventListener('jobnest:notifications-updated', onUpdated);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener('jobnest:notifications-updated', onUpdated);
+    };
+  }, [apiFetch]);
   const navigate = useNavigate();
   const [moreOpen, setMoreOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -207,11 +265,34 @@ export default function CandidateLayout() {
               <button
                 type="button"
                 className="cp-btn cp-btn-secondary cp-btn-sm"
-                aria-label="Notifications and messages"
-                onClick={() => navigate('/candidate/communication')}
-                style={{ width: 36, height: 36, padding: 0, borderRadius: '50%' }}
+                aria-label={`Notifications (${unreadNotifCount} unread)`}
+                onClick={() => navigate('/candidate/notifications')}
+                style={{ width: 36, height: 36, padding: 0, borderRadius: '50%', position: 'relative' }}
               >
                 <Bell size={16} aria-hidden="true" />
+                {unreadNotifCount > 0 && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: -3,
+                      right: -3,
+                      minWidth: 17,
+                      height: 17,
+                      padding: '0 4px',
+                      borderRadius: 999,
+                      background: '#6D28D9',
+                      color: '#FFFFFF',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      border: '2px solid #FFFFFF',
+                    }}
+                  >
+                    {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
@@ -283,7 +364,7 @@ export default function CandidateLayout() {
 
           {mobileOpen && (
             <div style={{ padding: '12px 16px', borderTop: '1px solid var(--cp-border)', display: 'flex', flexWrap: 'wrap', gap: 8, background: '#FFFFFF' }}>
-              {[...PRIMARY_NAV, ...MORE_NAV].map((item) => (
+              {SIDEBAR_NAV.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
@@ -306,9 +387,58 @@ export default function CandidateLayout() {
         </header>
       )}
 
-      <main className="cp-content" style={{ flex: 1, paddingTop: examLockdown ? undefined : 84 }}>
-        <Outlet />
-      </main>
+      <div style={{ display: 'flex', flex: 1, paddingTop: examLockdown ? 0 : 64 }}>
+        {!examLockdown && (
+          <aside
+            aria-label="Candidate Sidebar Navigation"
+            className="cp-sidebar-nav"
+            style={{
+              width: 248,
+              flexShrink: 0,
+              background: '#FFFFFF',
+              borderRight: '1px solid var(--cp-border)',
+              padding: '20px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              position: 'sticky',
+              top: 64,
+              height: 'calc(100vh - 64px)',
+              overflowY: 'auto',
+            }}
+          >
+            {SIDEBAR_NAV.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  style={({ isActive }) => ({
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    fontSize: 13.5,
+                    fontWeight: isActive ? 700 : 500,
+                    color: isActive ? 'var(--cp-primary)' : 'var(--cp-text)',
+                    background: isActive ? 'var(--cp-lavender)' : 'transparent',
+                    textDecoration: 'none',
+                    transition: 'background 0.15s ease, color 0.15s ease',
+                  })}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </aside>
+        )}
+
+        <main className="cp-content" style={{ flex: 1, minWidth: 0, paddingTop: examLockdown ? undefined : 20 }}>
+          <Outlet />
+        </main>
+      </div>
 
       {!examLockdown && (
         <div style={{ marginTop: 36 }}>

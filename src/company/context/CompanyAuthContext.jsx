@@ -37,7 +37,11 @@ export function CompanyAuthProvider({ children }) {
       const res = await fetch(url, { ...options, headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = new Error(data.error || 'Request failed');
+        const msg =
+          res.status === 429
+            ? data.message || 'Too many login attempts. Please wait before trying again.'
+            : data.message || data.error || 'Request failed';
+        const err = new Error(msg);
         err.status = res.status;
         err.data = data;
         throw err;

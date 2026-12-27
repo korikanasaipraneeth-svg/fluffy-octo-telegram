@@ -3,28 +3,28 @@
    ========================================================================== */
 
 .jn-auth-page {
-  --jn-bg-start: #fdfcfe;
-  --jn-bg-mid: #f4eafe;
-  --jn-bg-end: #e6f7f3;
+  --jn-bg-start: #faf9fc;
+  --jn-bg-mid: #f4eaff;
+  --jn-bg-end: #f8f6fc;
   --jn-card-bg: #ffffff;
-  --jn-card-border: rgba(105, 0, 199, 0.14);
-  --jn-card-shadow: 0 24px 60px -12px rgba(23, 27, 58, 0.16), 0 4px 16px rgba(23, 27, 58, 0.06);
-  --jn-text-primary: #171b3a;
-  --jn-text-secondary: #3e3a54;
-  --jn-text-muted: #4e4a63;
-  --jn-input-bg: #fdfcfe;
-  --jn-input-border: #eae7f0;
-  --jn-input-focus: #6900c7;
-  --jn-pill-bg: #f4eafe;
-  --jn-pill-text: #4e4a63;
-  --jn-primary: #6900c7;
-  --jn-primary-hover: #52009e;
-  --jn-accent: #7b18d1;
+  --jn-card-border: rgba(112, 0, 216, 0.14);
+  --jn-card-shadow: 0 24px 60px -12px rgba(23, 24, 39, 0.14), 0 4px 16px rgba(23, 24, 39, 0.05);
+  --jn-text-primary: #171827;
+  --jn-text-secondary: #4e4f60;
+  --jn-text-muted: #737586;
+  --jn-input-bg: #faf9fc;
+  --jn-input-border: #e9e6ef;
+  --jn-input-focus: #7000d8;
+  --jn-pill-bg: #f4eaff;
+  --jn-pill-text: #7000d8;
+  --jn-primary: #7000d8;
+  --jn-primary-hover: #5600b8;
+  --jn-accent: #8a2be2;
 
-  --cp-primary: #6900c7;
-  --cp-primary-hover: #52009e;
-  --cp-text: #171b3a;
-  --cp-text-muted: #4e4a63;
+  --cp-primary: #7000d8;
+  --cp-primary-hover: #5600b8;
+  --cp-text: #171827;
+  --cp-text-muted: #737586;
 
   height: 100vh;
   max-height: 100vh;
@@ -485,14 +485,15 @@
   color: var(--jn-text-primary);
   position: relative;
   background: var(--jn-card-bg);
+  backdrop-filter: blur(16px);
   border: 1px solid var(--jn-card-border);
-  border-radius: 22px;
-  padding: 20px 28px 18px;
-  box-shadow: var(--jn-card-shadow);
+  border-radius: 24px;
+  padding: 26px 32px 24px;
+  box-shadow: 0 20px 50px rgba(23, 27, 58, 0.08), 0 4px 14px rgba(105, 0, 199, 0.04);
   overflow: hidden;
   max-height: calc(100vh - 28px);
   box-sizing: border-box;
-  transition: background 0.3s ease, border-color 0.3s ease;
+  transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
 
 .jn-auth-card .cp-form-group {

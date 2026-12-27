@@ -140,7 +140,7 @@ export function createSuperAdminRouter({
   }
 
   // 1. LOGIN
-  router.post('/login', rateLimit(15, 60000), (req, res) => {
+  router.post('/login', (req, res) => {
     const { email, password } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
     const db = ensureSuperAdminCollections(readDb());
@@ -159,7 +159,7 @@ export function createSuperAdminRouter({
   });
 
   // 2. FORGOT & RESET PASSWORD
-  router.post('/forgot-password', rateLimit(10, 60000), (req, res) => {
+  router.post('/forgot-password', (req, res) => {
     const { email } = req.body;
     const db = ensureSuperAdminCollections(readDb());
     const admin = db.superAdmins.find((a) => a.email === String(email || '').trim().toLowerCase());
@@ -175,7 +175,7 @@ export function createSuperAdminRouter({
     });
   });
 
-  router.post('/reset-password', rateLimit(10, 60000), (req, res) => {
+  router.post('/reset-password', (req, res) => {
     const { token, newPassword } = req.body;
     if (!token || !newPassword || String(newPassword).length < 8) {
       return res.status(400).json({ error: 'Reset token and a new password (min 8 chars) are required.' });

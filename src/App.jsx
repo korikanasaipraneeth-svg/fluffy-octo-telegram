@@ -210,19 +210,32 @@ export default function App() {
             className="nav-logo"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           >
-            <div className="nav-logo-icon">J</div>
+            <div className="nav-logo-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+                <defs>
+                  <linearGradient id="jn-logo-grad" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#6900c7" />
+                    <stop offset="100%" stopColor="#007c69" />
+                  </linearGradient>
+                </defs>
+                <circle cx="16" cy="16" r="15" fill="url(#jn-logo-grad)" opacity="0.14" />
+                <path d="M16 5C10.5 5 6.5 9.2 6.5 15c0 4.2 2.4 7.8 6 9.6 1.2.6 2.5-.3 2.5-1.6v-3.2c0-.9-.6-1.7-1.4-2.1-1.6-.8-2.6-2.4-2.6-4.3 0-2.7 2.2-4.9 5-4.9s5 2.2 5 4.9c0 1.9-1 3.5-2.6 4.3-.8.4-1.4 1.2-1.4 2.1V23c0 1.3 1.3 2.2 2.5 1.6 3.6-1.8 6-5.4 6-9.6C25.5 9.2 21.5 5 16 5z" fill="url(#jn-logo-grad)" />
+              </svg>
+            </div>
             <span className="nav-logo-text">JobNest</span>
           </div>
 
           <ul className="nav-links">
             <li className="nav-item">
-              <button type="button" className="nav-link-btn" onClick={() => navigate('/jobs')}>Jobs</button>
+              <button type="button" className="nav-link-btn" onClick={() => navigate('/jobs')}>
+                Jobs <ChevronDown size={14} />
+              </button>
             </li>
             <li className="nav-item">
               <button type="button" className="nav-link-btn" onClick={() => navigate('/companies')}>Companies</button>
             </li>
             <li className="nav-item">
-              <button type="button" className="nav-link-btn" onClick={() => navigate('/career-solutions')}>Services</button>
+              <button type="button" className="nav-link-btn" onClick={() => navigate('/career-solutions')}>Career Solutions</button>
             </li>
             <li className="nav-item">
               <button type="button" className="nav-link-btn" onClick={() => toggleDropdown('resources')} aria-expanded={openDropdown === 'resources'}>
@@ -253,7 +266,7 @@ export default function App() {
           <div className="mobile-drawer">
             <button type="button" className="mobile-drawer-link" onClick={() => { setMobileMenuOpen(false); navigate('/jobs'); }}>Jobs</button>
             <button type="button" className="mobile-drawer-link" onClick={() => { setMobileMenuOpen(false); navigate('/companies'); }}>Companies</button>
-            <button type="button" className="mobile-drawer-link" onClick={() => { setMobileMenuOpen(false); navigate('/career-solutions'); }}>Services</button>
+            <button type="button" className="mobile-drawer-link" onClick={() => { setMobileMenuOpen(false); navigate('/career-solutions'); }}>Career Solutions</button>
             <button type="button" className="mobile-drawer-link" onClick={() => { setMobileMenuOpen(false); navigate('/interview-prep'); }}>Resources</button>
             <div className="mobile-drawer-actions">
               <button type="button" className="btn-employer-login" onClick={() => { setMobileMenuOpen(false); navigate('/company/login'); }}>Employer Login</button>
@@ -265,20 +278,27 @@ export default function App() {
       </header>
 
       <main className="container">
-        {/* SECTION 2: HERO SECTION (foundit style) */}
-        <section className="hero-section foundit-hero">
-          <div className="hero-content foundit-hero-content">
-            <h1 className="hero-title foundit-hero-title">
-              <span className="hero-title-navy">8,00,000+ Jobs In India</span>
+        {/* SECTION 2: HERO SECTION */}
+        <section className="hero-section">
+          <div className="hero-content">
+            <div className="hero-badge">
+              <Sparkles size={13} />
+              <span>India&apos;s Career Opportunity Platform</span>
+            </div>
+
+            <h1 className="hero-title">
+              <span className="hero-title-navy">Discover Opportunities.</span>
+              <span className="hero-title-purple">Build Your Future.</span>
             </h1>
-            <p className="hero-description foundit-hero-sub">
-              Get Hired by Top Companies
+
+            <p className="hero-description">
+              Explore thousands of verified job opportunities and connect with companies that value your skills.
             </p>
 
-            <form className="search-bar foundit-search-bar" onSubmit={handleSearch}>
+            <form className="search-bar" onSubmit={handleSearch}>
               <div className="search-field">
                 <Search size={16} className="search-field-icon" />
-                <input type="text" className="search-input" placeholder="Title, skills or company" value={jobQuery} onChange={(e) => setJobQuery(e.target.value)} aria-label="Job title, skills or company" />
+                <input type="text" className="search-input" placeholder="Job title, skills or company" value={jobQuery} onChange={(e) => setJobQuery(e.target.value)} aria-label="Job title, skills or company" />
               </div>
               <div className="search-divider" />
               <LocationDropdown
@@ -305,10 +325,41 @@ export default function App() {
             </div>
           </div>
 
-          <div className="hero-visual foundit-hero-visual">
+          <div className="hero-visual">
             <div className="hero-blob-purple" />
             <div className="hero-blob-mint" />
             <img src={heroPersonImg} alt="Young professional holding a laptop" className="hero-person-img" />
+
+            <div className="hero-float-card hero-float-card-1">
+              <div className="hero-float-icon hero-float-icon-blue">
+                <Briefcase size={16} />
+              </div>
+              <div className="hero-float-text">
+                <span className="hero-float-label">New Job</span>
+                <span className="hero-float-title">
+                  <strong className="hero-float-purple">Software Developer</strong> at TCS
+                </span>
+              </div>
+              <ArrowRight size={14} className="hero-float-arrow" />
+            </div>
+
+            <div className="hero-float-card hero-float-card-2">
+              <div className="hero-float-icon hero-float-icon-teal">
+                <CheckCircle2 size={16} />
+              </div>
+              <div className="hero-float-text">
+                <span className="hero-float-title hero-float-teal">Application Submitted!</span>
+              </div>
+            </div>
+
+            <div className="hero-float-card hero-float-card-3">
+              <div className="hero-float-icon hero-float-icon-purple">
+                <BarChart3 size={16} />
+              </div>
+              <div className="hero-float-text">
+                <span className="hero-float-title">Grow Your Career</span>
+              </div>
+            </div>
           </div>
         </section>
 

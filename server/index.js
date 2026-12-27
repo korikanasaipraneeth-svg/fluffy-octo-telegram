@@ -12,6 +12,7 @@ import { createCompanyRouter } from './companyRoutes.js';
 import { createSuperAdminRouter } from './superAdminRoutes.js';
 import { createExamRouter } from './examRoutes.js';
 import { createResumeRouter } from './resumeRoutes.js';
+import { createAutomationRouter } from './automationRoutes.js';
 import { createNetworkMlRouter } from './networkMlRoutes.js';
 import { createMessagingRouter } from './messagingRoutes.js';
 import {
@@ -19,7 +20,7 @@ import {
   getEligibleAdvertisements,
   syncAdvertisementStatuses,
 } from './advertisementRoutes.js';
-import { initPostgresSchema, checkPostgresHealth, closePostgresPool } from './db/postgres.js';
+import { pool, initPostgresSchema, checkPostgresHealth, closePostgresPool } from './db/postgres.js';
 import { initRedis, checkRedisHealth, closeRedis } from './db/redis.js';
 import { initMongo, checkMongoHealth, closeMongo } from './db/mongo.js';
 import { initElasticsearch, checkElasticsearchHealth } from './db/elasticsearch.js';
@@ -28,6 +29,12 @@ import { runMigrations } from './db/migrate.js';
 import { requestIdMiddleware, payloadMonitorMiddleware, requestTimeoutMiddleware } from './middleware/infra.js';
 import { globalApiRateLimit, createCategoryRateLimit, sqlInjectionGuardMiddleware } from './middleware/security.js';
 import { hashPassword, verifyPassword } from './utils/password.js';
+import {
+  extractResumeDocument,
+  parseResumeInformation,
+  analyzeResumeStructure,
+  analyzeAtsMatch,
+} from './ml/atsAnalyzer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -237,6 +244,49 @@ const DEFAULT_DB = {
 
 let memoryDb = null;
 const TMP_DB_PATH = '/tmp/jobnest-db.json';
+let pgWriteQueue = Promise.resolve();
+
+function persistToPostgres(db) {
+  if (!pool) return;
+  const snapshot = JSON.stringify(db);
+  pgWriteQueue = pgWriteQueue
+    .then(() =>
+      pool.query(
+        `INSERT INTO portal_state (key, data, version, updated_at)
+         VALUES ('main', $1::jsonb, 1, NOW())
+         ON CONFLICT (key) DO UPDATE
+         SET data = EXCLUDED.data,
+             version = portal_state.version + 1,
+             updated_at = NOW()`,
+        [snapshot]
+      )
+    )
+    .catch((err) => {
+      console.error('PostgreSQL portal_state write error:', err.message);
+    });
+}
+
+async function hydrateDbFromPostgres() {
+  if (!pool) return;
+  try {
+    const res = await pool.query("SELECT data FROM portal_state WHERE key = 'main'");
+    if (res.rows.length > 0 && res.rows[0].data) {
+      memoryDb = res.rows[0].data;
+      console.log('Loaded portal_state from PostgreSQL.');
+    } else {
+      const localData = readDb();
+      await pool.query(
+        `INSERT INTO portal_state (key, data, version, updated_at)
+         VALUES ('main', $1::jsonb, 1, NOW())
+         ON CONFLICT (key) DO NOTHING`,
+        [JSON.stringify(localData)]
+      );
+      console.log('Migrated local db.json into PostgreSQL portal_state.');
+    }
+  } catch (err) {
+    console.error('PostgreSQL hydrate error:', err.message);
+  }
+}
 
 function readDb() {
   if (memoryDb) return memoryDb;
@@ -264,6 +314,7 @@ function readDb() {
 
 function writeDb(db) {
   memoryDb = db;
+  persistToPostgres(db);
   const serialized = JSON.stringify(db, null, 2);
   try {
     fs.writeFileSync(DB_PATH, serialized);
@@ -356,7 +407,12 @@ function computeProfileCompletion(c) {
 }
 
 const app = express();
-app.set('trust proxy', 1);
+app.set(
+  'trust proxy',
+  process.env.TRUST_PROXY === 'false'
+    ? false
+    : Number(process.env.TRUST_PROXY) || true
+);
 app.use(
   helmet({
     contentSecurityPolicy: {
@@ -394,6 +450,10 @@ app.use('/api', sqlInjectionGuardMiddleware);
 app.use('/api/candidate/login', createCategoryRateLimit('login'));
 app.use('/api/company/login', createCategoryRateLimit('login'));
 app.use('/api/super-admin/login', createCategoryRateLimit('login'));
+app.use('/api/candidate/google-auth', createCategoryRateLimit('oauth'));
+app.use('/api/company/google-auth', createCategoryRateLimit('oauth'));
+app.use('/api/candidate/register', createCategoryRateLimit('signup'));
+app.use('/api/company/register', createCategoryRateLimit('signup'));
 app.use('/api/candidate/resend-verification', createCategoryRateLimit('otp_generate'));
 app.use('/api/company/resend-verification', createCategoryRateLimit('otp_generate'));
 app.use('/api/candidate/verify-email', createCategoryRateLimit('otp_verify'));
@@ -500,7 +560,7 @@ app.post('/api/advertisements/:id/click', (req, res) => {
 });
 
 // 1. REGISTER
-app.post('/api/candidate/register', rateLimit(15, 60000), (req, res) => {
+app.post('/api/candidate/register', (req, res) => {
   const { fullName, email, mobile, password, location, experienceLevel, careerInterest } = req.body;
   if (!fullName || !email || !mobile || !password) {
     return res.status(400).json({ error: 'Full name, email, mobile number, and password are required.' });
@@ -608,7 +668,7 @@ app.post('/api/candidate/verify-email', (req, res) => {
 });
 
 // 3. RESEND VERIFICATION
-app.post('/api/candidate/resend-verification', rateLimit(10, 60000), (req, res) => {
+app.post('/api/candidate/resend-verification', (req, res) => {
   const { email } = req.body;
   const db = readDb();
   const candidate = db.candidates.find((c) => c.email === String(email || '').trim().toLowerCase());
@@ -629,7 +689,7 @@ app.post('/api/candidate/resend-verification', rateLimit(10, 60000), (req, res) 
 });
 
 // 4. LOGIN
-app.post('/api/candidate/login', rateLimit(20, 60000), (req, res) => {
+app.post('/api/candidate/login', (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required.' });
@@ -657,7 +717,7 @@ app.post('/api/candidate/login', rateLimit(20, 60000), (req, res) => {
 });
 
 // 4B. GOOGLE SIGN-IN (Requires GOOGLE_CLIENT_ID env var)
-app.post('/api/candidate/google-auth', rateLimit(20, 60000), async (req, res) => {
+app.post('/api/candidate/google-auth', async (req, res) => {
   const { credential } = req.body || {};
   const googleClientId = process.env.GOOGLE_CLIENT_ID || '';
   if (!googleClientId) {
@@ -733,7 +793,7 @@ app.post('/api/candidate/google-auth', rateLimit(20, 60000), async (req, res) =>
 });
 
 // 5. FORGOT PASSWORD
-app.post('/api/candidate/forgot-password', rateLimit(10, 60000), (req, res) => {
+app.post('/api/candidate/forgot-password', (req, res) => {
   const { email } = req.body;
   if (!email) return res.status(400).json({ error: 'Email is required.' });
   const db = readDb();
@@ -756,7 +816,7 @@ app.post('/api/candidate/forgot-password', rateLimit(10, 60000), (req, res) => {
 });
 
 // 6. RESET PASSWORD
-app.post('/api/candidate/reset-password', rateLimit(10, 60000), (req, res) => {
+app.post('/api/candidate/reset-password', (req, res) => {
   const { token, newPassword } = req.body;
   if (!token || !newPassword) {
     return res.status(400).json({ error: 'Reset token and new password are required.' });
@@ -794,6 +854,21 @@ app.get('/api/candidate/me', requireCandidateAuth, (req, res) => {
   });
 });
 
+app.get('/api/candidate/profile/history', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+  const all = (db.profileUpdateHistory || [])
+    .filter((h) => h.candidateId === req.candidateId)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const total = all.length;
+  const history = all.slice((page - 1) * limit, page * limit);
+  res.json({
+    history,
+    pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+  });
+});
+
 app.put('/api/candidate/profile', requireCandidateAuth, (req, res) => {
   const db = readDb();
   const candidate = db.candidates.find((c) => c.id === req.candidateId);
@@ -810,12 +885,48 @@ app.put('/api/candidate/profile', requireCandidateAuth, (req, res) => {
     'expectedSalary', 'noticePeriod', 'onboardingCompleted', 'profileVisibility',
   ];
 
+  if (req.body.fullName !== undefined && !String(req.body.fullName).trim()) {
+    return res.status(400).json({ error: 'Full name cannot be empty.' });
+  }
+  if (req.body.mobile !== undefined && String(req.body.mobile).trim()) {
+    const digits = String(req.body.mobile).replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15) {
+      return res.status(400).json({ error: 'Please enter a valid mobile number (7-15 digits).' });
+    }
+  }
+  if (req.body.cgpa !== undefined && req.body.cgpa !== '' && req.body.cgpa !== null) {
+    const cgpaNum = Number(req.body.cgpa);
+    if (Number.isNaN(cgpaNum) || cgpaNum < 0 || cgpaNum > 100) {
+      return res.status(400).json({ error: 'CGPA / Percentage must be between 0 and 100.' });
+    }
+  }
+
+  const changedFields = [];
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
+      const prevVal = JSON.stringify(candidate[field] ?? null);
+      const nextVal = JSON.stringify(req.body[field] ?? null);
+      if (prevVal !== nextVal) {
+        changedFields.push(field);
+      }
       candidate[field] = req.body[field];
     }
   }
   candidate.updatedAt = new Date().toISOString();
+
+  db.profileUpdateHistory ||= [];
+  let historyEntry = null;
+  if (changedFields.length > 0) {
+    historyEntry = {
+      id: `puh-${crypto.randomUUID()}`,
+      candidateId: req.candidateId,
+      changedFields,
+      summary: `Updated ${changedFields.slice(0, 4).join(', ')}${changedFields.length > 4 ? ` (+${changedFields.length - 4} more)` : ''}`,
+      source: req.body._updateSource || 'manual',
+      createdAt: candidate.updatedAt,
+    };
+    db.profileUpdateHistory.push(historyEntry);
+  }
 
   // Synchronize permitted personal info to candidate's applications
   (db.applications || []).forEach((a) => {
@@ -832,6 +943,21 @@ app.put('/api/candidate/profile', requireCandidateAuth, (req, res) => {
       ...sanitizeCandidate(candidate),
       profileCompletion: computeProfileCompletion(candidate),
     },
+  });
+});
+
+app.get('/api/candidate/profile/history', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+  const all = (db.profileUpdateHistory || [])
+    .filter((h) => h.candidateId === req.candidateId)
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const total = all.length;
+  const history = all.slice((page - 1) * limit, page * limit);
+  res.json({
+    history,
+    pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   });
 });
 
@@ -898,36 +1024,314 @@ app.delete('/api/candidate/resumes/:id', requireCandidateAuth, (req, res) => {
   res.json({ message: 'Resume deleted.' });
 });
 
-app.post('/api/candidate/resumes/analyze', requireCandidateAuth, (req, res) => {
-  const { resumeText = '', jobDescription = '' } = req.body;
-  if (!resumeText.trim() || !jobDescription.trim()) {
-    return res.status(400).json({ error: 'Both resume text and job description are required for keyword analysis.' });
-  }
-  const normalize = (str) =>
-    Array.from(
-      new Set(
-        str
-          .toLowerCase()
-          .replace(/[^a-z0-9+#.\s]/g, ' ')
-          .split(/\s+/)
-          .filter((w) => w.length > 2)
-      )
-    );
-  const jdWords = normalize(jobDescription);
-  const resWords = new Set(normalize(resumeText));
-  const matched = jdWords.filter((w) => resWords.has(w));
-  const missing = jdWords.filter((w) => !resWords.has(w)).slice(0, 12);
-  const score = jdWords.length > 0 ? Math.min(100, Math.round((matched.length / jdWords.length) * 100)) : 0;
+const RESUME_UPLOAD_DIR = path.join(__dirname, 'data', 'resumes');
 
-  res.json({
-    keywordMatchScore: score,
-    matchedKeywords: matched.slice(0, 15),
-    missingKeywords: missing,
-    suggestions: [
-      missing.length > 0 ? `Consider incorporating relevant terms: ${missing.slice(0, 5).join(', ')}.` : 'Strong keyword alignment with the job description.',
-      resumeText.length < 400 ? 'Expand your experience bullet points with measurable outcomes.' : 'Good resume length and detail.',
-    ],
+function buildInitialStages() {
+  return [
+    { key: 'validation', label: 'File Validation', status: 'pending', detail: 'Waiting for file' },
+    { key: 'reading', label: 'Document Reading', status: 'pending', detail: 'Pending' },
+    { key: 'ocr', label: 'OCR Processing', status: 'pending', detail: 'Pending' },
+    { key: 'parsing', label: 'Resume Parsing', status: 'pending', detail: 'Pending' },
+    { key: 'structure', label: 'Resume Structure Analysis', status: 'pending', detail: 'Pending' },
+    { key: 'prep', label: 'ATS Analysis Preparation', status: 'pending', detail: 'Pending' },
+  ];
+}
+
+function updateJobStage(stages, key, status, detail) {
+  return stages.map((s) => (s.key === key ? { ...s, status, detail } : s));
+}
+
+function buildAtsPreparation(extractedText, resumeInfo, resumeQuality) {
+  const prep = analyzeAtsMatch({
+    resumeText: extractedText,
+    jobDescription: '',
+    parsedResumeOverride: resumeInfo,
   });
+  return {
+    ready: true,
+    mode: 'general_readiness',
+    detectedSkillsCount: resumeInfo?.skills?.all?.length || 0,
+    detectedSkills: resumeInfo?.skills?.all || [],
+    sectionCompletenessPct: resumeQuality?.sectionCompletenessPct ?? 0,
+    missingSections: resumeQuality?.missingSections || [],
+    recommendations: prep?.recommendations || [],
+    readinessScore: prep?.overallScore ?? resumeQuality?.structureScore ?? 0,
+  };
+}
+
+async function executeResumePipeline({ jobId, candidateId, fileName, buffer }) {
+  const persistJob = (updater) => {
+    const db = readDb();
+    db.resumeProcessingJobs ||= [];
+    const idx = db.resumeProcessingJobs.findIndex((j) => j.id === jobId && j.candidateId === candidateId);
+    if (idx !== -1) {
+      db.resumeProcessingJobs[idx] = updater(db.resumeProcessingJobs[idx]);
+      writeDb(db);
+      return db.resumeProcessingJobs[idx];
+    }
+    return null;
+  };
+
+  try {
+    persistJob((j) => ({
+      ...j,
+      status: 'processing',
+      updatedAt: new Date().toISOString(),
+      stages: updateJobStage(
+        updateJobStage(j.stages, 'validation', 'completed', 'Format and size verified'),
+        'reading',
+        'processing',
+        'Extracting text from document...'
+      ),
+    }));
+
+    const extraction = await extractResumeDocument({ fileName, buffer });
+
+    persistJob((j) => {
+      let stages = updateJobStage(j.stages, 'reading', 'completed', `Extracted ${extraction.pageCount || 1} page(s)`);
+      stages = extraction.usedOcr
+        ? updateJobStage(stages, 'ocr', 'completed', `OCR processed ${extraction.ocrPagesProcessed || extraction.pageCount} page(s)`)
+        : updateJobStage(stages, 'ocr', 'skipped', 'Selectable text found (OCR not needed)');
+      stages = updateJobStage(stages, 'parsing', 'processing', 'Extracting candidate profile & skills...');
+      return {
+        ...j,
+        docType: extraction.docType,
+        pageCount: extraction.pageCount,
+        usedOcr: extraction.usedOcr,
+        ocrPagesProcessed: extraction.ocrPagesProcessed,
+        warnings: extraction.warnings || [],
+        extractedText: extraction.text,
+        stages,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    const resumeInfo = parseResumeInformation(extraction.text);
+    const resumeQuality = analyzeResumeStructure(extraction.text, resumeInfo);
+    const atsPreparation = buildAtsPreparation(extraction.text, resumeInfo, resumeQuality);
+
+    const finalJob = persistJob((j) => {
+      let stages = updateJobStage(j.stages, 'parsing', 'completed', 'Identified personal, skills & education');
+      stages = updateJobStage(
+        stages,
+        'structure',
+        'completed',
+        `Section completeness: ${resumeQuality?.sectionCompletenessPct ?? 0}%`
+      );
+      stages = updateJobStage(stages, 'prep', 'completed', 'Ready for ATS comparison');
+      return {
+        ...j,
+        status: 'completed',
+        error: '',
+        resumeInfo,
+        resumeQuality,
+        atsPreparation,
+        stages,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    return finalJob;
+  } catch (err) {
+    const errMsg = err?.message || 'Failed to extract resume document.';
+    const isOcrError = errMsg.toLowerCase().includes('ocr') || errMsg.toLowerCase().includes('scanned');
+    persistJob((j) => {
+      let stages = j.stages;
+      if (isOcrError) {
+        stages = updateJobStage(stages, 'reading', 'completed', 'Scanned PDF detected');
+        stages = updateJobStage(stages, 'ocr', 'failed', errMsg);
+      } else {
+        stages = updateJobStage(stages, 'reading', 'failed', errMsg);
+        stages = updateJobStage(stages, 'ocr', 'failed', 'Stopped');
+      }
+      return {
+        ...j,
+        status: 'failed',
+        error: errMsg,
+        stages,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    throw err;
+  }
+}
+
+app.get('/api/candidate/resumes/current', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  const jobs = (db.resumeProcessingJobs || [])
+    .filter((j) => j.candidateId === req.candidateId)
+    .sort((a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime());
+  res.json({ job: jobs[0] || null });
+});
+
+app.post('/api/candidate/resumes/upload-extract', requireCandidateAuth, async (req, res) => {
+  try {
+    const { fileName, fileBase64 } = req.body || {};
+    if (!fileName || !fileBase64) {
+      return res.status(400).json({ error: 'File name and file content are required.' });
+    }
+    const safeOriginalName = path.basename(String(fileName));
+    const ext = path.extname(safeOriginalName).toLowerCase();
+    const rawBase64 = String(fileBase64).replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(rawBase64, 'base64');
+
+    const userDir = path.join(RESUME_UPLOAD_DIR, req.candidateId);
+    fs.mkdirSync(userDir, { recursive: true });
+    const storedFileName = `${crypto.randomUUID()}${ext || '.bin'}`;
+    fs.writeFileSync(path.join(userDir, storedFileName), buffer);
+
+    const now = new Date().toISOString();
+    const jobId = `rjob-${crypto.randomUUID()}`;
+    const db = readDb();
+    db.resumeProcessingJobs ||= [];
+    db.resumeProcessingJobs.push({
+      id: jobId,
+      candidateId: req.candidateId,
+      fileName: safeOriginalName,
+      storedFileName,
+      fileSizeBytes: buffer.length,
+      ext,
+      status: 'queued',
+      error: '',
+      stages: buildInitialStages(),
+      createdAt: now,
+      updatedAt: now,
+    });
+    writeDb(db);
+
+    const completedJob = await executeResumePipeline({
+      jobId,
+      candidateId: req.candidateId,
+      fileName: safeOriginalName,
+      buffer,
+    });
+
+    res.json({
+      jobId: completedJob.id,
+      fileName: completedJob.fileName,
+      fileSizeBytes: completedJob.fileSizeBytes,
+      docType: completedJob.docType,
+      pageCount: completedJob.pageCount,
+      usedOcr: completedJob.usedOcr,
+      ocrPagesProcessed: completedJob.ocrPagesProcessed,
+      warnings: completedJob.warnings,
+      extractedText: completedJob.extractedText,
+      resumeInfo: completedJob.resumeInfo,
+      resumeQuality: completedJob.resumeQuality,
+      atsPreparation: completedJob.atsPreparation,
+      stages: completedJob.stages,
+      status: completedJob.status,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Failed to extract resume document.' });
+  }
+});
+
+app.post('/api/candidate/resumes/:jobId/retry', requireCandidateAuth, async (req, res) => {
+  try {
+    const db = readDb();
+    const job = (db.resumeProcessingJobs || []).find(
+      (j) => j.id === req.params.jobId && j.candidateId === req.candidateId
+    );
+    if (!job) {
+      return res.status(404).json({ error: 'Resume processing job not found.' });
+    }
+    const filePath = path.join(RESUME_UPLOAD_DIR, req.candidateId, path.basename(job.storedFileName || ''));
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Stored resume file not found. Please upload the resume again.' });
+    }
+    const buffer = fs.readFileSync(filePath);
+    const completedJob = await executeResumePipeline({
+      jobId: job.id,
+      candidateId: req.candidateId,
+      fileName: job.fileName,
+      buffer,
+    });
+    res.json({
+      jobId: completedJob.id,
+      fileName: completedJob.fileName,
+      fileSizeBytes: completedJob.fileSizeBytes,
+      docType: completedJob.docType,
+      pageCount: completedJob.pageCount,
+      usedOcr: completedJob.usedOcr,
+      ocrPagesProcessed: completedJob.ocrPagesProcessed,
+      warnings: completedJob.warnings,
+      extractedText: completedJob.extractedText,
+      resumeInfo: completedJob.resumeInfo,
+      resumeQuality: completedJob.resumeQuality,
+      atsPreparation: completedJob.atsPreparation,
+      stages: completedJob.stages,
+      status: completedJob.status,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Retry failed.' });
+  }
+});
+
+app.delete('/api/candidate/resumes/:jobId', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.resumeProcessingJobs ||= [];
+  const idx = db.resumeProcessingJobs.findIndex(
+    (j) => j.id === req.params.jobId && j.candidateId === req.candidateId
+  );
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Resume processing job not found.' });
+  }
+  const [removed] = db.resumeProcessingJobs.splice(idx, 1);
+  writeDb(db);
+  if (removed?.storedFileName) {
+    const filePath = path.join(RESUME_UPLOAD_DIR, req.candidateId, path.basename(removed.storedFileName));
+    if (fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch { /* ignore cleanup error */ }
+    }
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/candidate/resumes/:jobId/save-to-profile', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  const job = (db.resumeProcessingJobs || []).find(
+    (j) => j.id === req.params.jobId && j.candidateId === req.candidateId
+  );
+  if (!job) {
+    return res.status(404).json({ error: 'Resume processing job not found.' });
+  }
+  const candidate = (db.candidates || []).find((c) => c.id === req.candidateId);
+  if (!candidate) {
+    return res.status(404).json({ error: 'Candidate profile not found.' });
+  }
+  const info = req.body?.resumeInfo || job.resumeInfo || {};
+  if (info.personal) {
+    if (info.personal.fullName) candidate.fullName = info.personal.fullName;
+    if (info.personal.phone) candidate.mobile = info.personal.phone;
+    if (info.personal.location) candidate.location = info.personal.location;
+    if (info.personal.linkedinUrl) candidate.linkedinUrl = info.personal.linkedinUrl;
+    if (info.personal.githubUrl) candidate.githubUrl = info.personal.githubUrl;
+    if (info.personal.portfolioUrl) candidate.portfolioUrl = info.personal.portfolioUrl;
+    if (info.personal.summary) candidate.summary = info.personal.summary;
+  }
+  if (Array.isArray(info.skills?.all) && info.skills.all.length > 0) {
+    candidate.skills = Array.from(new Set([...(candidate.skills || []), ...info.skills.all]));
+  }
+  if (Array.isArray(info.education) && info.education.length > 0) {
+    candidate.education = info.education;
+  }
+  if (Array.isArray(info.experience) && info.experience.length > 0) {
+    candidate.experience = info.experience;
+  }
+  candidate.updatedAt = new Date().toISOString();
+  writeDb(db);
+  res.json({ ok: true, candidate });
+});
+
+app.post('/api/candidate/resumes/analyze', requireCandidateAuth, (req, res) => {
+  try {
+    const { resumeText = '', jobDescription = '', parsedResumeOverride = null } = req.body || {};
+    const result = analyzeAtsMatch({ resumeText, jobDescription, parsedResumeOverride });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'ATS analysis failed.' });
+  }
 });
 
 // 9B. PUBLIC LIVE JOBS (No auth required)
@@ -998,24 +1402,31 @@ app.get('/api/jobs/:jobId', (req, res) => {
 // 10. JOBS & SAVED JOBS
 app.get('/api/candidate/jobs', requireCandidateAuth, (req, res) => {
   const db = readDb();
-  const savedIds = new Set(db.savedJobs.filter((s) => s.candidateId === req.candidateId).map((s) => s.jobId));
+  const mySaved = db.savedJobs.filter((s) => s.candidateId === req.candidateId);
+  const savedMap = new Map(mySaved.map((s) => [s.jobId, s.savedAt]));
   const appliedIds = new Set(db.applications.filter((a) => a.candidateId === req.candidateId).map((a) => a.jobId));
 
   const jobs = db.jobs.map((j) => ({
     ...j,
-    isSaved: savedIds.has(j.id),
+    isSaved: savedMap.has(j.id),
+    savedAt: savedMap.get(j.id) || null,
     isApplied: appliedIds.has(j.id),
   }));
-  res.json({ jobs });
+  res.json({ jobs, savedJobIds: Array.from(savedMap.keys()) });
 });
 
 app.post('/api/candidate/saved-jobs/:jobId', requireCandidateAuth, (req, res) => {
   const db = readDb();
+  const jobExists = db.jobs.some((j) => j.id === req.params.jobId);
+  if (!jobExists) {
+    return res.status(404).json({ error: 'Job not found.' });
+  }
   const existsIdx = db.savedJobs.findIndex((s) => s.candidateId === req.candidateId && s.jobId === req.params.jobId);
   if (existsIdx !== -1) {
     db.savedJobs.splice(existsIdx, 1);
     writeDb(db);
-    return res.json({ saved: false });
+    const savedJobIds = db.savedJobs.filter((s) => s.candidateId === req.candidateId).map((s) => s.jobId);
+    return res.json({ saved: false, savedJobIds });
   }
   db.savedJobs.push({
     id: `save-${crypto.randomUUID()}`,
@@ -1024,10 +1435,62 @@ app.post('/api/candidate/saved-jobs/:jobId', requireCandidateAuth, (req, res) =>
     savedAt: new Date().toISOString(),
   });
   writeDb(db);
-  res.json({ saved: true });
+  const savedJobIds = db.savedJobs.filter((s) => s.candidateId === req.candidateId).map((s) => s.jobId);
+  res.json({ saved: true, savedJobIds });
 });
 
 // 11. APPLICATIONS
+// Application Drafts (per candidate + job)
+app.get('/api/candidate/application-drafts/:jobId', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  const drafts = Array.isArray(db.applicationDrafts) ? db.applicationDrafts : [];
+  const draft = drafts.find(
+    (d) => d.candidateId === req.candidateId && d.jobId === req.params.jobId
+  );
+  res.json({ draft: draft || null });
+});
+
+app.put('/api/candidate/application-drafts/:jobId', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  if (!Array.isArray(db.applicationDrafts)) db.applicationDrafts = [];
+  const now = new Date().toISOString();
+  const payload = req.body || {};
+  const idx = db.applicationDrafts.findIndex(
+    (d) => d.candidateId === req.candidateId && d.jobId === req.params.jobId
+  );
+  const record = {
+    candidateId: req.candidateId,
+    jobId: req.params.jobId,
+    step: Number(payload.step) || 1,
+    personalInfo: payload.personalInfo || null,
+    education: Array.isArray(payload.education) ? payload.education : [],
+    professionalInfo: payload.professionalInfo || null,
+    resumeId: payload.resumeId || '',
+    coverLetter: payload.coverLetter || '',
+    documents: payload.documents || {},
+    answers: payload.answers || {},
+    updatedAt: now,
+  };
+  if (idx >= 0) {
+    db.applicationDrafts[idx] = record;
+  } else {
+    db.applicationDrafts.push(record);
+  }
+  writeDb(db);
+  res.json({ draft: record });
+});
+
+app.delete('/api/candidate/application-drafts/:jobId', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  if (Array.isArray(db.applicationDrafts)) {
+    db.applicationDrafts = db.applicationDrafts.filter(
+      (d) => !(d.candidateId === req.candidateId && d.jobId === req.params.jobId)
+    );
+    writeDb(db);
+  }
+  res.json({ deleted: true });
+});
+
 app.get('/api/candidate/applications', requireCandidateAuth, (req, res) => {
   const db = readDb();
   const apps = db.applications.filter((a) => a.candidateId === req.candidateId);
@@ -1047,6 +1510,21 @@ app.post('/api/candidate/applications', requireCandidateAuth, (req, res) => {
 
   if (!jobId) {
     return res.status(400).json({ error: 'Job ID is required.' });
+  }
+  if (!personalInfo || !String(personalInfo.fullName || '').trim() || !String(personalInfo.email || '').trim()) {
+    return res.status(400).json({ error: 'Full name and email address are required.' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(personalInfo.email).trim())) {
+    return res.status(400).json({ error: 'Invalid email address format.' });
+  }
+  if (!String(personalInfo.phone || '').trim() || !String(personalInfo.location || '').trim()) {
+    return res.status(400).json({ error: 'Mobile number and current location are required.' });
+  }
+  if (!Array.isArray(education) || education.length === 0 || !String(education[0]?.qualification || '').trim() || !String(education[0]?.institution || '').trim()) {
+    return res.status(400).json({ error: 'Education qualification and institution are required.' });
+  }
+  if (!professionalInfo || !String(professionalInfo.skills || '').trim()) {
+    return res.status(400).json({ error: 'Key skills are required.' });
   }
 
   const db = readDb();
@@ -1093,6 +1571,13 @@ app.post('/api/candidate/applications', requireCandidateAuth, (req, res) => {
   };
 
   db.applications.push(newApp);
+
+  // Remove any saved draft for this candidate + job
+  if (Array.isArray(db.applicationDrafts)) {
+    db.applicationDrafts = db.applicationDrafts.filter(
+      (d) => !(d.candidateId === req.candidateId && d.jobId === job.id)
+    );
+  }
 
   // Candidate notification
   if (Array.isArray(db.notifications)) {
@@ -1222,13 +1707,159 @@ app.post('/api/candidate/alerts', requireCandidateAuth, (req, res) => {
   res.status(201).json({ alert });
 });
 
+function normalizeNotificationRecord(n) {
+  const isRead = Boolean(n.is_read ?? n.read);
+  const category = n.category || (
+    String(n.type || n.notification_type || '').toLowerCase().includes('interview') ? 'Interviews'
+      : String(n.type || n.notification_type || '').toLowerCase().includes('app') ? 'Applications'
+      : String(n.type || n.notification_type || '').toLowerCase().includes('job') ? 'Jobs'
+      : String(n.type || n.notification_type || '').toLowerCase().includes('update') ? 'Updates'
+      : 'System'
+  );
+  return {
+    ...n,
+    notification_id: n.notification_id || n.id,
+    user_id: n.user_id || n.candidateId,
+    notification_type: n.notification_type || n.type || 'system',
+    category,
+    reference_id: n.reference_id || n.referenceId || null,
+    reference_type: n.reference_type || n.referenceType || null,
+    is_read: isRead,
+    read: isRead,
+    created_at: n.created_at || n.createdAt || new Date().toISOString(),
+    read_at: n.read_at || n.readAt || null,
+  };
+}
+
+app.get('/api/candidate/notifications', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const allUserNotifs = db.notifications
+    .filter((n) => (n.candidateId === req.candidateId || n.user_id === req.candidateId))
+    .map(normalizeNotificationRecord)
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+  const categoryCounts = {
+    All: allUserNotifs.length,
+    Jobs: allUserNotifs.filter((n) => n.category === 'Jobs').length,
+    Applications: allUserNotifs.filter((n) => n.category === 'Applications').length,
+    Interviews: allUserNotifs.filter((n) => n.category === 'Interviews').length,
+    System: allUserNotifs.filter((n) => n.category === 'System').length,
+    Updates: allUserNotifs.filter((n) => n.category === 'Updates').length,
+  };
+  const unreadCount = allUserNotifs.filter((n) => !n.is_read).length;
+
+  const category = String(req.query.category || 'All');
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
+
+  let filtered = allUserNotifs;
+  if (category && category !== 'All') {
+    filtered = filtered.filter((n) => n.category === category);
+  }
+  if (q) {
+    filtered = filtered.filter(
+      (n) =>
+        String(n.title || '').toLowerCase().includes(q) ||
+        String(n.message || '').toLowerCase().includes(q) ||
+        String(n.category || '').toLowerCase().includes(q)
+    );
+  }
+
+  const total = filtered.length;
+  const start = (page - 1) * limit;
+  const items = filtered.slice(start, start + limit);
+
+  res.json({
+    notifications: items,
+    total,
+    unreadCount,
+    categoryCounts,
+    page,
+    hasMore: start + items.length < total,
+  });
+});
+
+app.get('/api/candidate/notifications/unread-count', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const unreadCount = db.notifications
+    .filter((n) => (n.candidateId === req.candidateId || n.user_id === req.candidateId) && !(n.is_read ?? n.read))
+    .length;
+  res.json({ unreadCount });
+});
+
+app.get('/api/candidate/notifications/:id', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const target = db.notifications.find(
+    (n) => (n.id === req.params.id || n.notification_id === req.params.id) &&
+      (n.candidateId === req.candidateId || n.user_id === req.candidateId)
+  );
+  if (!target) return res.status(404).json({ error: 'Notification not found.' });
+  res.json({ notification: normalizeNotificationRecord(target) });
+});
+
+app.delete('/api/candidate/notifications', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const before = db.notifications.length;
+  db.notifications = db.notifications.filter(
+    (n) => !(n.candidateId === req.candidateId || n.user_id === req.candidateId)
+  );
+  const deletedCount = before - db.notifications.length;
+  if (deletedCount > 0) writeDb(db);
+  res.json({ message: 'All notifications cleared.', deletedCount, unreadCount: 0 });
+});
+
 app.post('/api/candidate/notifications/read', requireCandidateAuth, (req, res) => {
   const db = readDb();
+  db.notifications ||= [];
+  const now = new Date().toISOString();
   db.notifications.forEach((n) => {
-    if (n.candidateId === req.candidateId) n.read = true;
+    if (n.candidateId === req.candidateId || n.user_id === req.candidateId) {
+      n.read = true;
+      n.is_read = true;
+      if (!n.read_at) n.read_at = now;
+    }
   });
   writeDb(db);
-  res.json({ message: 'All notifications marked as read.' });
+  res.json({ message: 'All notifications marked as read.', unreadCount: 0 });
+});
+
+app.post('/api/candidate/notifications/:id/read', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const target = db.notifications.find(
+    (n) => (n.id === req.params.id || n.notification_id === req.params.id) &&
+      (n.candidateId === req.candidateId || n.user_id === req.candidateId)
+  );
+  if (!target) return res.status(404).json({ error: 'Notification not found.' });
+  target.read = true;
+  target.is_read = true;
+  target.read_at = target.read_at || new Date().toISOString();
+  writeDb(db);
+  const unreadCount = db.notifications.filter(
+    (n) => (n.candidateId === req.candidateId || n.user_id === req.candidateId) && !(n.is_read ?? n.read)
+  ).length;
+  res.json({ notification: normalizeNotificationRecord(target), unreadCount });
+});
+
+app.delete('/api/candidate/notifications/:id', requireCandidateAuth, (req, res) => {
+  const db = readDb();
+  db.notifications ||= [];
+  const idx = db.notifications.findIndex(
+    (n) => (n.id === req.params.id || n.notification_id === req.params.id) &&
+      (n.candidateId === req.candidateId || n.user_id === req.candidateId)
+  );
+  if (idx === -1) return res.status(404).json({ error: 'Notification not found.' });
+  db.notifications.splice(idx, 1);
+  writeDb(db);
+  const unreadCount = db.notifications.filter(
+    (n) => (n.candidateId === req.candidateId || n.user_id === req.candidateId) && !(n.is_read ?? n.read)
+  ).length;
+  res.json({ message: 'Notification deleted.', unreadCount });
 });
 
 // 16b. DAILY QUIZZES & STUDENT QUESTIONS (Connected to Super Admin)
@@ -1420,6 +2051,7 @@ app.use(
 
 app.use('/api/exams', createExamRouter({ readDb, writeDb, requireCandidateAuth, verifyToken, io }));
 app.use('/api/candidate/resume-engine', createResumeRouter({ readDb, writeDb, requireCandidateAuth }));
+app.use('/api/candidate/automation', createAutomationRouter({ readDb, writeDb, requireCandidateAuth }));
 app.use('/api/candidate/network', createNetworkMlRouter({ readDb, writeDb, requireCandidateAuth, io }));
 app.use('/api/messages', createMessagingRouter({ readDb, writeDb, requireCandidateAuth, io, onlineUsers }));
 
@@ -1434,6 +2066,7 @@ initPostgresSchema()
     if (r.connected) {
       console.log('PostgreSQL connected & schema verified.');
       await runMigrations('up').catch((err) => console.error('Migration error:', err.message));
+      await hydrateDbFromPostgres();
     }
   })
   .catch((err) => console.error('PostgreSQL init error:', err.message));
@@ -1465,6 +2098,7 @@ function gracefulShutdown(signal) {
   httpServer.close(async () => {
     try {
       io.close();
+      await pgWriteQueue;
       await Promise.allSettled([closePostgresPool(), closeRedis(), closeMongo()]);
     } catch (err) {
       console.error('Error during shutdown:', err);

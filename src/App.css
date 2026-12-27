@@ -211,33 +211,34 @@
    ======================== */
 .hero-section {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: 1.18fr 0.82fr;
   align-items: center;
   gap: 36px;
-  padding: 12px 0 42px;
+  min-height: calc(100vh - 96px);
+  padding: 24px 0 48px;
 }
 
 .hero-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: var(--light-lavender);
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(105, 0, 199, 0.2);
   color: var(--primary-purple);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 7px 16px;
   border-radius: 9999px;
-  margin-bottom: 20px;
-  text-transform: uppercase;
+  margin-bottom: 22px;
 }
 
 .hero-title {
-  font-size: 50px;
+  font-size: 56px;
   font-weight: 800;
-  line-height: 1.12;
+  line-height: 1.08;
   letter-spacing: -0.03em;
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .hero-title-navy {
@@ -252,11 +253,11 @@
 }
 
 .hero-description {
-  font-size: 15.5px;
+  font-size: 17px;
   line-height: 1.6;
   color: var(--muted-text);
-  max-width: 500px;
-  margin-bottom: 28px;
+  max-width: 540px;
+  margin-bottom: 30px;
 }
 
 /* Search Bar */
@@ -266,7 +267,7 @@
   background: var(--white);
   border: 1px solid var(--light-border);
   border-radius: 9999px;
-  padding: 7px 7px 7px 18px;
+  padding: 6px 6px 6px 16px;
   display: flex;
   align-items: center;
   box-shadow: 0 8px 28px rgba(23, 27, 58, 0.06);
@@ -283,15 +284,15 @@
 }
 
 .search-field:first-child {
-  flex: 1.65;
+  flex: 2.15;
 }
 
 .search-field:nth-of-type(2) {
-  flex: 0.9;
+  flex: 0.85;
 }
 
 .search-field:nth-of-type(3) {
-  flex: 1;
+  flex: 0.95;
 }
 
 .search-field-icon {
@@ -323,7 +324,7 @@
   width: 1px;
   height: 24px;
   background: var(--light-border);
-  margin: 0 12px 0 4px;
+  margin: 0 8px 0 2px;
   flex-shrink: 0;
 }
 
@@ -356,11 +357,11 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .popular-label {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--dark-navy);
   margin-right: 2px;
@@ -370,10 +371,11 @@
   background: var(--white);
   border: 1px solid var(--light-border);
   border-radius: 9999px;
-  padding: 5px 13px;
-  font-size: 12px;
+  padding: 4px 10px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--muted-text);
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
@@ -390,7 +392,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 410px;
+  min-height: 450px;
 }
 
 .hero-blob-purple {
@@ -420,7 +422,7 @@
   position: relative;
   z-index: 2;
   width: 100%;
-  max-width: 370px;
+  max-width: 395px;
   height: auto;
   object-fit: contain;
   mix-blend-mode: multiply;
@@ -428,6 +430,99 @@
 }
 
 /* Floating Notification Cards */
+.hero-float-card {
+  position: absolute;
+  z-index: 3;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(234, 231, 240, 0.9);
+  border-radius: 14px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 12px 32px rgba(23, 27, 58, 0.08);
+  pointer-events: none;
+}
+
+.hero-float-card-1 {
+  top: 36px;
+  left: -34px;
+}
+
+.hero-float-card-2 {
+  top: 44%;
+  right: -18px;
+}
+
+.hero-float-card-3 {
+  bottom: 44px;
+  right: -4px;
+}
+
+.hero-float-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hero-float-icon-blue {
+  background: #edf2ff;
+  color: #3b5bdb;
+}
+
+.hero-float-icon-teal {
+  background: #e6f7f3;
+  color: var(--primary-teal);
+}
+
+.hero-float-icon-purple {
+  background: var(--light-lavender);
+  color: var(--primary-purple);
+}
+
+.hero-float-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+
+.hero-float-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dark-navy);
+}
+
+.hero-float-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dark-navy);
+}
+
+.hero-float-purple {
+  color: var(--primary-purple);
+  font-weight: 700;
+}
+
+.hero-float-teal {
+  color: var(--primary-teal);
+  font-weight: 700;
+}
+
+.hero-float-arrow {
+  color: var(--muted-text);
+  margin-left: 4px;
+}
+
+@media (max-width: 1024px) {
+  .hero-float-card {
+    display: none;
+  }
+}
 .float-card {
   position: absolute;
   z-index: 3;

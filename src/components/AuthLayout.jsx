@@ -4,7 +4,7 @@ import {
   Building2,
   ShieldCheck,
 } from 'lucide-react';
-import authIllustration from '../assets/jobnest-auth-illustration.png';
+import AuthShowcaseCluster from './AuthShowcaseCluster';
 import './AuthLayout.css';
 
 const ROLE_CONFIG = {
@@ -98,18 +98,7 @@ export default function AuthLayout({
                 Discover verified opportunities, grow your skills, and build the career you deserve with JobNest.
               </p>
               <div style={{ marginTop: 14 }}>
-                <img
-                  src={authIllustration}
-                  alt="JobNest profile, job picks, hiring companies, and application status overview"
-                  style={{
-                    width: 'auto',
-                    maxWidth: '100%',
-                    maxHeight: '46vh',
-                    height: 'auto',
-                    display: 'block',
-                    borderRadius: 14,
-                  }}
-                />
+                <AuthShowcaseCluster />
               </div>
             </div>
           </section>

@@ -10,8 +10,18 @@ const globalRateStore = new Map();
 
 export const RATE_LIMIT_POLICIES = {
   login: {
-    max: Number(process.env.RL_LOGIN_MAX || 5),
-    windowMs: Number(process.env.RL_LOGIN_WINDOW_MS || 15 * 60 * 1000),
+    max: Number(process.env.RL_LOGIN_MAX || (process.env.NODE_ENV === 'production' ? 30 : 100)),
+    windowMs: Number(process.env.RL_LOGIN_WINDOW_MS || 5 * 60 * 1000),
+    failClosed: true,
+  },
+  signup: {
+    max: Number(process.env.RL_SIGNUP_MAX || (process.env.NODE_ENV === 'production' ? 20 : 100)),
+    windowMs: Number(process.env.RL_SIGNUP_WINDOW_MS || 10 * 60 * 1000),
+    failClosed: true,
+  },
+  oauth: {
+    max: Number(process.env.RL_OAUTH_MAX || (process.env.NODE_ENV === 'production' ? 30 : 100)),
+    windowMs: Number(process.env.RL_OAUTH_WINDOW_MS || 5 * 60 * 1000),
     failClosed: true,
   },
   otp_generate: {
@@ -66,23 +76,43 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
-function getClientIdentity(req) {
-  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+  const realIp = req.headers['x-real-ip'];
+  if (typeof realIp === 'string' && realIp.trim()) return realIp.trim();
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function getClientIdentity(req, category = 'general') {
+  const ip = getClientIp(req);
   const userId =
     req.candidate?.id ||
     req.companyUser?.id ||
     req.superAdmin?.id ||
     req.user?.id ||
     null;
-  return userId ? `${userId}:${ip}` : ip;
+  if (userId) return `${userId}:${ip}`;
+  if (
+    (category === 'login' || category === 'password_reset' || category === 'otp_generate' || category === 'otp_verify') &&
+    req.body?.email
+  ) {
+    const email = String(req.body.email).trim().toLowerCase();
+    if (email) return `${ip}:${email}`;
+  }
+  return ip;
 }
 
-function sendRateLimitExceeded(res, retryAfterSec) {
+function sendRateLimitExceeded(res, retryAfterSec, category = 'general') {
   res.setHeader('Retry-After', String(retryAfterSec));
+  const isLogin = category === 'login' || category === 'oauth';
+  const friendlyMessage = isLogin
+    ? `Too many login attempts. Please wait ${retryAfterSec} seconds before trying again.`
+    : `Too many requests. Please wait ${retryAfterSec} seconds before trying again.`;
   return res.status(429).json({
     success: false,
     error: 'RATE_LIMIT_EXCEEDED',
-    message: 'Too many requests. Please try again later.',
+    message: friendlyMessage,
     retry_after: retryAfterSec,
   });
 }
@@ -117,13 +147,14 @@ async function incrementCounter(key, windowMs) {
 /**
  * Category-based rate limiter with Redis atomic counters + in-memory fallback.
  */
-export function createCategoryRateLimit(category = 'general') {
-  const policy = RATE_LIMIT_POLICIES[category] || RATE_LIMIT_POLICIES.general;
+export function createCategoryRateLimit(category = 'general', overrides = {}) {
+  const basePolicy = RATE_LIMIT_POLICIES[category] || RATE_LIMIT_POLICIES.general;
+  const policy = { ...basePolicy, ...overrides };
   return async (req, res, next) => {
     if (req.path === '/health/live' || req.path === '/health/ready') {
       return next();
     }
-    const identity = getClientIdentity(req);
+    const identity = getClientIdentity(req, category);
     const key = `rl:${category}:${identity}`;
     const { count, resetAt } = await incrementCounter(key, policy.windowMs);
     const remaining = Math.max(0, policy.max - count);
@@ -135,7 +166,7 @@ export function createCategoryRateLimit(category = 'general') {
 
     if (count > policy.max) {
       const retryAfterSec = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
-      return sendRateLimitExceeded(res, retryAfterSec);
+      return sendRateLimitExceeded(res, retryAfterSec, category);
     }
     return next();
   };

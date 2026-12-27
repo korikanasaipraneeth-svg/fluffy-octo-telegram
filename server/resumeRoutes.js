@@ -34,6 +34,8 @@ function ensureResumeCollections(db) {
   db.structuredResumes ||= [];
   db.resumeExtractions ||= [];
   db.resumeAtsAnalyses ||= [];
+  db.resumeVersions ||= [];
+  db.profileUpdateHistory ||= [];
   db.resumes ||= [];
   return db;
 }
@@ -424,6 +426,9 @@ export function createResumeRouter({ readDb, writeDb, requireCandidateAuth }) {
     if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
       return res.status(400).json({ error: 'File size must be between 1 byte and 10 MB.' });
     }
+    if (ext === '.pdf' && !buffer.subarray(0, 5).toString('ascii').startsWith('%PDF-')) {
+      return res.status(400).json({ error: 'Invalid or corrupted PDF file (missing %PDF- header).' });
+    }
 
     const safeName = `${crypto.randomUUID()}${ext}`;
     const userDir = path.join(RESUME_STORAGE_DIR, req.candidateId);
@@ -434,6 +439,10 @@ export function createResumeRouter({ readDb, writeDb, requireCandidateAuth }) {
     const parsed = parseResumeTextToStructured(text);
 
     const db = ensureResumeCollections(readDb());
+    const existingVersions = db.resumeVersions.filter((v) => v.candidateId === req.candidateId);
+    const versionNumber = existingVersions.length + 1;
+    const now = new Date().toISOString();
+
     const extraction = {
       id: `ext-${crypto.randomUUID()}`,
       candidateId: req.candidateId,
@@ -443,13 +452,111 @@ export function createResumeRouter({ readDb, writeDb, requireCandidateAuth }) {
       status: text.length > 20 ? 'COMPLETED' : 'NEEDS_OCR_OR_MANUAL_REVIEW',
       extractedTextPreview: text.slice(0, 600),
       parsedData: parsed,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
+    };
+
+    const version = {
+      id: `ver-${crypto.randomUUID()}`,
+      candidateId: req.candidateId,
+      extractionId: extraction.id,
+      versionNumber,
+      originalFileName: path.basename(fileName),
+      storedFileName: safeName,
+      fileSizeBytes: buffer.length,
+      docType,
+      status: extraction.status,
+      extractedTextPreview: extraction.extractedTextPreview,
+      parsedData: parsed,
+      createdAt: now,
     };
 
     db.resumeExtractions.push(extraction);
+    db.resumeVersions.push(version);
     writeDb(db);
 
-    res.status(201).json({ extraction });
+    res.status(201).json({ extraction, version });
+  });
+
+  // 9b. Resume Version History (paginated)
+  router.get('/versions', requireCandidateAuth, (req, res) => {
+    const db = ensureResumeCollections(readDb());
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const all = db.resumeVersions
+      .filter((v) => v.candidateId === req.candidateId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const total = all.length;
+    res.json({
+      versions: all.slice((page - 1) * limit, page * limit),
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+    });
+  });
+
+  // 9c. Secure Download of a Specific Resume Version
+  router.get('/versions/:id/download', requireCandidateAuth, (req, res) => {
+    const db = ensureResumeCollections(readDb());
+    const version = db.resumeVersions.find(
+      (v) => v.id === req.params.id && v.candidateId === req.candidateId
+    );
+    if (!version) return res.status(404).json({ error: 'Resume version not found.' });
+    const safeFile = path.basename(version.storedFileName);
+    const filePath = path.join(RESUME_STORAGE_DIR, req.candidateId, safeFile);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Stored resume file not found on disk.' });
+    }
+    res.download(filePath, version.originalFileName || safeFile);
+  });
+
+  // 9d. Apply Reviewed Extracted Data to Candidate Profile (explicit user confirmation)
+  router.post('/versions/:id/apply-to-profile', requireCandidateAuth, (req, res) => {
+    const db = ensureResumeCollections(readDb());
+    const version = db.resumeVersions.find(
+      (v) => v.id === req.params.id && v.candidateId === req.candidateId
+    );
+    if (!version) return res.status(404).json({ error: 'Resume version not found.' });
+
+    const candidate = (db.candidates || []).find((c) => c.id === req.candidateId);
+    if (!candidate) return res.status(404).json({ error: 'Candidate not found.' });
+
+    const { confirmed, reviewedData } = req.body || {};
+    if (confirmed !== true) {
+      return res.status(400).json({ error: 'Explicit user confirmation (confirmed: true) is required.' });
+    }
+
+    const data = reviewedData || version.parsedData || {};
+    const changedFields = [];
+    const applyField = (key, val) => {
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        candidate[key] = val;
+        changedFields.push(key);
+      }
+    };
+
+    if (data.personal) {
+      applyField('fullName', data.personal.fullName);
+      applyField('mobile', data.personal.phone);
+      applyField('location', data.personal.location);
+      applyField('summary', data.personal.summary);
+    }
+    if (Array.isArray(data.skills?.technical) && data.skills.technical.length > 0) {
+      const merged = Array.from(new Set([...(candidate.skills || []), ...data.skills.technical]));
+      candidate.skills = merged;
+      changedFields.push('skills');
+    }
+
+    candidate.updatedAt = new Date().toISOString();
+    if (changedFields.length > 0) {
+      db.profileUpdateHistory.push({
+        id: `puh-${crypto.randomUUID()}`,
+        candidateId: req.candidateId,
+        changedFields,
+        summary: `Applied extracted resume data (v${version.versionNumber}): ${changedFields.join(', ')}`,
+        source: 'resume_extraction',
+        createdAt: candidate.updatedAt,
+      });
+    }
+    writeDb(db);
+    res.json({ message: 'Reviewed resume data applied to profile.', changedFields, updatedAt: candidate.updatedAt });
   });
 
   // 10. AI Enhancement Engine (truth-preserving, never fabricates)

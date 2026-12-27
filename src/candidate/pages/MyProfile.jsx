@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCandidateAuth } from '../context/CandidateAuthContext';
+import ProfileActivityPanel from '../components/ProfileActivityPanel';
 
 function asText(val) {
   if (val == null) return '';
@@ -1071,6 +1072,7 @@ export default function MyProfile() {
             </div>
             {editing === 'sec-lang' && editFooter}
           </section>
+          <ProfileActivityPanel lastUpdatedAt={candidate?.updatedAt} />
         </div>
       </div>
     </div>

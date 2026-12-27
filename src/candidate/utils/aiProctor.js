@@ -6,12 +6,14 @@
  * camera obstruction/low-light checks, temporal smoothing, and cooldowns.
  */
 
-import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import { FaceLandmarker, ObjectDetector, FilesetResolver } from '@mediapipe/tasks-vision';
 
 let faceLandmarker = null;
+let objectDetector = null;
 let landmarkerInitPromise = null;
 let landmarkerError = null;
 let nativeDetector = null;
+let isInferring = false;
 
 if (typeof window !== 'undefined' && 'FaceDetector' in window) {
   try {
@@ -49,7 +51,25 @@ export async function initVideoProctor() {
           outputFacialTransformationMatrixes: true,
         });
         landmarkerError = null;
-        return { ready: true, model: 'mediapipe' };
+
+        // Initialize ObjectDetector in parallel/best-effort for unauthorized devices (cell phone, laptop, book)
+        try {
+          objectDetector = await ObjectDetector.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite',
+              delegate: 'GPU',
+            },
+            runningMode: 'VIDEO',
+            maxResults: 5,
+            scoreThreshold: 0.45,
+            categoryAllowlist: ['cell phone', 'laptop', 'book', 'remote'],
+          });
+        } catch {
+          objectDetector = null;
+        }
+
+        return { ready: true, model: 'mediapipe', objectDetectionReady: Boolean(objectDetector) };
       } catch (err) {
         landmarkerError = err?.message || 'Failed to initialize MediaPipe Face Landmarker';
         if (nativeDetector) {
@@ -71,7 +91,16 @@ export function disposeVideoProctor() {
     }
     faceLandmarker = null;
   }
+  if (objectDetector) {
+    try {
+      objectDetector.close();
+    } catch {
+      // ignore
+    }
+    objectDetector = null;
+  }
   landmarkerInitPromise = null;
+  isInferring = false;
 }
 
 /**
@@ -143,12 +172,42 @@ function estimateHeadPoseFromLandmarks(landmarks) {
 }
 
 /**
- * Analyze a single video frame using MediaPipe Face Landmarker (or native FaceDetector fallback).
+ * Compute Eye Aspect Ratio (EAR) from MediaPipe 468 landmarks to detect prolonged eye closure.
+ */
+function estimateEyeClosure(landmarks) {
+  const dist = (a, b) => (a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0);
+  // Left eye: 33 (outer), 133 (inner), 160/158 (top), 144/153 (bottom)
+  const lV1 = dist(landmarks[160], landmarks[144]);
+  const lV2 = dist(landmarks[158], landmarks[153]);
+  const lH = Math.max(0.001, dist(landmarks[33], landmarks[133]));
+  const leftEar = (lV1 + lV2) / (2 * lH);
+
+  // Right eye: 362 (inner), 263 (outer), 385/387 (top), 380/373 (bottom)
+  const rV1 = dist(landmarks[385], landmarks[380]);
+  const rV2 = dist(landmarks[387], landmarks[373]);
+  const rH = Math.max(0.001, dist(landmarks[362], landmarks[263]));
+  const rightEar = (rV1 + rV2) / (2 * rH);
+
+  const ear = (leftEar + rightEar) / 2;
+  return {
+    ear: Number(ear.toFixed(3)),
+    eyesClosed: ear < 0.17,
+  };
+}
+
+/**
+ * Analyze a single video frame using MediaPipe Face Landmarker & Object Detector.
  */
 export async function analyzeVideoFrame(videoEl, workCanvas, timestampMs = performance.now()) {
   if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) {
     return { status: 'UNAVAILABLE', faceCount: 0, headPose: 'UNKNOWN', confidence: 0 };
   }
+  if (isInferring) {
+    return { status: 'SKIPPED_BUSY', faceCount: -1, headPose: 'UNKNOWN', confidence: 0 };
+  }
+  isInferring = true;
+  const startMs = performance.now();
+  try {
 
   const w = 320;
   const h = 240;
@@ -192,12 +251,31 @@ export async function analyzeVideoFrame(videoEl, workCanvas, timestampMs = perfo
       }
 
       const pose = estimateHeadPoseFromLandmarks(faces[0]);
+      const eyeState = estimateEyeClosure(faces[0]);
+      let detectedObjects = [];
+      if (objectDetector) {
+        try {
+          const objRes = objectDetector.detectForVideo(videoEl, timestampMs);
+          detectedObjects = (objRes?.detections || [])
+            .map((d) => ({
+              label: d.categories?.[0]?.categoryName || 'object',
+              score: Number((d.categories?.[0]?.score || 0).toFixed(2)),
+            }))
+            .filter((d) => d.score >= 0.45);
+        } catch {
+          detectedObjects = [];
+        }
+      }
       return {
         status: 'FACE_PRESENT',
         faceCount: 1,
         headPose: pose.headPose,
         yawDeg: pose.yawDeg,
         pitchDeg: pose.pitchDeg,
+        ear: eyeState.ear,
+        eyesClosed: eyeState.eyesClosed,
+        detectedObjects,
+        latencyMs: Math.round(performance.now() - startMs),
         confidence: 0.92,
         lowLight: visibility.lowLight,
       };
@@ -231,6 +309,9 @@ export async function analyzeVideoFrame(videoEl, workCanvas, timestampMs = perfo
   }
 
   return { status: 'ML_UNAVAILABLE', faceCount: 0, headPose: 'UNKNOWN', confidence: 0 };
+  } finally {
+    isInferring = false;
+  }
 }
 
 export function captureEvidenceFrame(videoEl) {

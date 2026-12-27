@@ -115,7 +115,7 @@ export function createCompanyRouter({
   }
 
   // 1. COMPANY REGISTER
-  router.post('/register', rateLimit(15, 60000), (req, res) => {
+  router.post('/register', (req, res) => {
     const {
       companyName,
       officialEmail,
@@ -224,7 +224,7 @@ export function createCompanyRouter({
   });
 
   // 2b. RESEND VERIFICATION
-  router.post('/resend-verification', rateLimit(10, 60000), (req, res) => {
+  router.post('/resend-verification', (req, res) => {
     const { email } = req.body;
     const db = ensureCompanyCollections(readDb());
     const user = db.companyUsers.find((u) => u.email === String(email || '').trim().toLowerCase());
@@ -279,7 +279,7 @@ export function createCompanyRouter({
   });
 
   // 3. LOGIN
-  router.post('/login', rateLimit(20, 60000), (req, res) => {
+  router.post('/login', (req, res) => {
     const { email, password } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password are required.' });
     const db = ensureCompanyCollections(readDb());
@@ -304,7 +304,7 @@ export function createCompanyRouter({
   });
 
   // 3B. GOOGLE SIGN-IN FOR EMPLOYERS (Requires GOOGLE_CLIENT_ID env var)
-  router.post('/google-auth', rateLimit(20, 60000), async (req, res) => {
+  router.post('/google-auth', async (req, res) => {
     const { credential } = req.body || {};
     const googleClientId = process.env.GOOGLE_CLIENT_ID || '';
     if (!googleClientId) {
@@ -395,7 +395,7 @@ export function createCompanyRouter({
   });
 
   // 4. FORGOT & RESET PASSWORD
-  router.post('/forgot-password', rateLimit(10, 60000), (req, res) => {
+  router.post('/forgot-password', (req, res) => {
     const { email } = req.body;
     const db = ensureCompanyCollections(readDb());
     const user = db.companyUsers.find((u) => u.email === String(email || '').trim().toLowerCase());
@@ -411,7 +411,7 @@ export function createCompanyRouter({
     });
   });
 
-  router.post('/reset-password', rateLimit(10, 60000), (req, res) => {
+  router.post('/reset-password', (req, res) => {
     const { token, newPassword } = req.body;
     if (!token || !newPassword || String(newPassword).length < 8) {
       return res.status(400).json({ error: 'Reset token and a new password (min 8 chars) are required.' });

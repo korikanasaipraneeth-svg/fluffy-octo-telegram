@@ -34,8 +34,9 @@ export function CandidateAuthProvider({ children }) {
         ...(currentToken ? { Authorization: `Bearer ${currentToken}` } : {}),
         ...(options.headers || {}),
       };
+      const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 25000;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
       let res;
       try {
         res = await fetch(url, { ...options, headers, signal: controller.signal });
@@ -49,7 +50,11 @@ export function CandidateAuthProvider({ children }) {
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = new Error(data.error || 'Request failed');
+        const msg =
+          res.status === 429
+            ? data.message || 'Too many login attempts. Please wait before trying again.'
+            : data.message || data.error || 'Request failed';
+        const err = new Error(msg);
         err.status = res.status;
         err.data = data;
         throw err;

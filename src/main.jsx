@@ -33,11 +33,14 @@ import MyProfile from './candidate/pages/MyProfile.jsx';
 import ResumeTools from './candidate/pages/ResumeTools.jsx';
 import FindJobs from './candidate/pages/FindJobs.jsx';
 import JobDetailPage from './candidate/pages/JobDetailPage.jsx';
+import SavedJobsPage from './candidate/pages/SavedJobsPage.jsx';
+import AiCareerToolsPage from './candidate/pages/AiCareerToolsPage.jsx';
 import MyApplications from './candidate/pages/MyApplications.jsx';
 import CompaniesRecruiters from './candidate/pages/CompaniesRecruiters.jsx';
 import InterviewsAssessments from './candidate/pages/InterviewsAssessments.jsx';
 import CareerDevelopment from './candidate/pages/CareerDevelopment.jsx';
 import CommunicationPage from './candidate/pages/CommunicationPage.jsx';
+import NotificationsPage from './candidate/pages/NotificationsPage.jsx';
 import AccountSupport from './candidate/pages/AccountSupport.jsx';
 import DailyQuizPage from './candidate/pages/DailyQuizPage.jsx';
 import DailyQuizDetailsPage from './candidate/pages/DailyQuizDetailsPage.jsx';
@@ -118,6 +121,10 @@ createRoot(document.getElementById('root')).render(
             <Route path="/jobs" element={<PublicJobsPage />} />
             <Route path="/jobs/:jobId" element={<PublicJobDetailPage />} />
             <Route path="/companies" element={<CompaniesPage />} />
+            <Route path="/companies/:companyId" element={<CompaniesPage />} />
+            <Route path="/login" element={<Navigate to="/candidate/login" replace />} />
+            <Route path="/register" element={<Navigate to="/candidate/register" replace />} />
+            <Route path="/forgot-password" element={<Navigate to="/candidate/forgot-password" replace />} />
             <Route path="/legal/:doc" element={<LegalPage />} />
 
             {/* Candidate Portal */}
@@ -140,12 +147,18 @@ createRoot(document.getElementById('root')).render(
                 <Route path="/candidate/resume" element={<ResumeTools />} />
                 <Route path="/candidate/jobs" element={<FindJobs />} />
                 <Route path="/candidate/jobs/:jobId" element={<JobDetailPage />} />
+                <Route path="/candidate/saved-jobs" element={<SavedJobsPage />} />
+                <Route path="/candidate/ai-tools" element={<AiCareerToolsPage />} />
                 <Route path="/candidate/applications" element={<MyApplications />} />
                 <Route path="/candidate/companies" element={<CompaniesRecruiters />} />
                 <Route path="/candidate/interviews" element={<InterviewsAssessments />} />
                 <Route path="/candidate/career" element={<CareerDevelopment />} />
+                <Route path="/candidate/career-development" element={<CareerDevelopment />} />
                 <Route path="/candidate/communication" element={<CommunicationPage />} />
+                <Route path="/candidate/messages" element={<CommunicationPage />} />
+                <Route path="/candidate/notifications" element={<NotificationsPage />} />
                 <Route path="/candidate/account" element={<AccountSupport />} />
+                <Route path="/candidate/settings" element={<AccountSupport />} />
               </Route>
             </Route>
             <Route path="/candidate" element={<Navigate to="/candidate/login" replace />} />

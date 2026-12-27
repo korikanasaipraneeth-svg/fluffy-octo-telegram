@@ -7,6 +7,14 @@ import {
   disposeVideoProctor,
   AudioProctor,
 } from '../utils/aiProctor';
+import {
+  CAMERA_STATES,
+  CAMERA_STATE_LABELS,
+  attachStreamToVideo,
+  listVideoDevices,
+  classifyCameraError,
+  requestMediaStream,
+} from '../utils/cameraManager';
 
 export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
   const [session, setSession] = useState(null);
@@ -16,6 +24,10 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
   const [markedForReview, setMarkedForReview] = useState([]);
   const [secondsLeft, setSecondsLeft] = useState(3600);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraState, setCameraState] = useState(CAMERA_STATES.INITIALIZING);
+  const [cameraErrorMsg, setCameraErrorMsg] = useState('');
+  const [availableCameras, setAvailableCameras] = useState([]);
+  const [selectedCameraId, setSelectedCameraId] = useState('');
   const [micActive, setMicActive] = useState(false);
   const [violationCount, setViolationCount] = useState(0);
   const [lastAlert, setLastAlert] = useState('');
@@ -34,12 +46,22 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
   const [terminating, setTerminating] = useState(false);
   const [inVideoWarning, setInVideoWarning] = useState(null);
   const [eventHistory, setEventHistory] = useState([]);
+  const [mlTelemetry, setMlTelemetry] = useState({
+    faceStatus: 'CHECKING',
+    faceCount: 0,
+    headPose: 'STRAIGHT',
+    eyesClosed: false,
+    detectedObjects: [],
+    latencyMs: 0,
+  });
+  const offlineEventQueueRef = useRef([]);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const audioProctorRef = useRef(null);
   const workCanvasRef = useRef(typeof document !== 'undefined' ? document.createElement('canvas') : null);
   const escModalRef = useRef(false);
   const warningTimerRef = useRef(null);
+  const initializingCamRef = useRef(false);
 
   const releaseAllResources = useCallback(() => {
     if (audioProctorRef.current) {
@@ -118,11 +140,50 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
   // 2. Initialize Camera, Microphone, MediaPipe ML Pipeline & Secure Lockdown
   useEffect(() => {
     let mounted = true;
+    if (initializingCamRef.current) return;
+    initializingCamRef.current = true;
+
+    setCameraState(CAMERA_STATES.INITIALIZING);
+    setCameraErrorMsg('');
     setSecurityGate({ status: 'checking', reason: '', mlReady: false, mlModel: 'none' });
+
+    const bindTrackListeners = (stream) => {
+      const videoTrack = stream.getVideoTracks()[0];
+      const audioTrack = stream.getAudioTracks()[0];
+
+      if (videoTrack) {
+        videoTrack.onmute = () => {
+          if (!mounted) return;
+          setCameraState(CAMERA_STATES.INTERRUPTED);
+          showVideoWarning('CAMERA_INTERRUPTED', 'Camera feed temporarily interrupted.', 'warning');
+        };
+        videoTrack.onunmute = () => {
+          if (!mounted) return;
+          setCameraState(CAMERA_STATES.ACTIVE);
+          setCameraActive(true);
+        };
+        videoTrack.onended = () => {
+          if (!mounted) return;
+          setCameraActive(false);
+          setCameraState(CAMERA_STATES.DISCONNECTED);
+          showVideoWarning('CAMERA_DISCONNECTED', 'Camera disconnected. Please reconnect immediately.', 'critical');
+        };
+      }
+
+      if (audioTrack) {
+        audioTrack.onended = () => {
+          if (!mounted) return;
+          setMicActive(false);
+          showVideoWarning('MICROPHONE_DISCONNECTED', 'Microphone disconnected. Please reconnect immediately.', 'critical');
+        };
+      }
+    };
 
     const initSecureEnvironment = async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         if (mounted) {
+          setCameraState(CAMERA_STATES.UNAVAILABLE);
+          setCameraErrorMsg('Camera and microphone access is not supported in this browser.');
           setSecurityGate({
             status: 'failed',
             reason: 'Camera and microphone access is not supported in this browser.',
@@ -130,14 +191,19 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
             mlModel: 'none',
           });
         }
+        initializingCamRef.current = false;
         return;
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: true });
+        setCameraState(CAMERA_STATES.PERMISSION_REQUIRED);
+        const stream = await requestMediaStream({ deviceId: selectedCameraId || null, withAudio: true });
         if (!mounted) {
           stream.getTracks().forEach((t) => t.stop());
           return;
+        }
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
         }
         streamRef.current = stream;
         const videoTrack = stream.getVideoTracks()[0];
@@ -146,12 +212,14 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
         if (!videoTrack || videoTrack.readyState !== 'live') {
           stream.getTracks().forEach((t) => t.stop());
           setCameraActive(false);
+          setCameraState(CAMERA_STATES.UNAVAILABLE);
           setSecurityGate({
             status: 'failed',
             reason: 'Camera is unavailable or not streaming. Please connect a working webcam.',
             mlReady: false,
             mlModel: 'none',
           });
+          initializingCamRef.current = false;
           return;
         }
 
@@ -164,23 +232,23 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
             mlReady: false,
             mlModel: 'none',
           });
+          initializingCamRef.current = false;
           return;
         }
 
-        videoTrack.onended = () => {
-          setCameraActive(false);
-          showVideoWarning('CAMERA_DISCONNECTED', 'Camera disconnected. Please reconnect immediately.', 'critical');
-        };
-        audioTrack.onended = () => {
-          setMicActive(false);
-          showVideoWarning('MICROPHONE_DISCONNECTED', 'Microphone disconnected. Please reconnect immediately.', 'critical');
-        };
+        bindTrackListeners(stream);
+        const devices = await listVideoDevices();
+        if (mounted) {
+          setAvailableCameras(devices);
+          const activeDeviceId = videoTrack.getSettings?.()?.deviceId;
+          if (activeDeviceId) setSelectedCameraId(activeDeviceId);
+        }
 
         setCameraActive(true);
+        setCameraState(CAMERA_STATES.ACTIVE);
         setMicActive(true);
         if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play?.().catch(() => {});
+          await attachStreamToVideo(videoRef.current, stream);
         }
 
         const mlStatus = await initVideoProctor();
@@ -192,6 +260,7 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
             mlReady: false,
             mlModel: 'none',
           });
+          initializingCamRef.current = false;
           return;
         }
 
@@ -202,15 +271,17 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
         if (!mounted) return;
         setCameraActive(false);
         setMicActive(false);
-        const isDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+        const classified = classifyCameraError(err);
+        setCameraState(classified.state);
+        setCameraErrorMsg(classified.message);
         setSecurityGate({
           status: 'failed',
-          reason: isDenied
-            ? 'Camera or microphone permission was denied. Please allow both permissions in your browser settings and retry.'
-            : err?.message || 'Unable to access camera and microphone.',
+          reason: classified.message,
           mlReady: false,
           mlModel: 'none',
         });
+      } finally {
+        initializingCamRef.current = false;
       }
     };
 
@@ -218,17 +289,71 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
 
     return () => {
       mounted = false;
+      initializingCamRef.current = false;
       releaseAllResources();
     };
   }, [retryKey, releaseAllResources, showVideoWarning]);
 
-  // Attach stream to <video> once session & <video> element are mounted
+  // Attach stream to <video> once session, cameraActive, and securityGate.status === 'ready' are mounted
   useEffect(() => {
-    if (videoRef.current && streamRef.current && !videoRef.current.srcObject) {
-      videoRef.current.srcObject = streamRef.current;
-      videoRef.current.play?.().catch(() => {});
+    if (videoRef.current && streamRef.current) {
+      attachStreamToVideo(videoRef.current, streamRef.current);
     }
-  }, [session, cameraActive]);
+  }, [session, cameraActive, securityGate.status]);
+
+  // Camera device change & automatic recovery listener
+  useEffect(() => {
+    if (!navigator.mediaDevices?.addEventListener) return;
+    const handleDeviceChange = async () => {
+      const devices = await listVideoDevices();
+      setAvailableCameras(devices);
+      if (
+        (cameraState === CAMERA_STATES.DISCONNECTED || cameraState === CAMERA_STATES.INTERRUPTED) &&
+        devices.length > 0
+      ) {
+        setCameraState(CAMERA_STATES.RECOVERY);
+        try {
+          const newStream = await requestMediaStream({ deviceId: devices[0].deviceId, withAudio: true });
+          if (streamRef.current) {
+            streamRef.current.getTracks().forEach((t) => t.stop());
+          }
+          streamRef.current = newStream;
+          setSelectedCameraId(devices[0].deviceId);
+          setCameraActive(true);
+          setCameraState(CAMERA_STATES.ACTIVE);
+          if (videoRef.current) {
+            await attachStreamToVideo(videoRef.current, newStream);
+          }
+        } catch {
+          setCameraState(CAMERA_STATES.DISCONNECTED);
+        }
+      }
+    };
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+  }, [cameraState]);
+
+  const handleSwitchCamera = useCallback(async (newDeviceId) => {
+    if (!newDeviceId || newDeviceId === selectedCameraId) return;
+    setCameraState(CAMERA_STATES.INITIALIZING);
+    try {
+      const newStream = await requestMediaStream({ deviceId: newDeviceId, withAudio: true });
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      streamRef.current = newStream;
+      setSelectedCameraId(newDeviceId);
+      setCameraActive(true);
+      setCameraState(CAMERA_STATES.ACTIVE);
+      if (videoRef.current) {
+        await attachStreamToVideo(videoRef.current, newStream);
+      }
+    } catch (err) {
+      const classified = classifyCameraError(err);
+      setCameraState(classified.state);
+      setCameraErrorMsg(classified.message);
+    }
+  }, [selectedCameraId]);
 
   // Restrict application-level keyboard shortcuts & handle ESC termination workflow
   useEffect(() => {
@@ -390,7 +515,25 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
     const aiTimer = setInterval(async () => {
       if (!videoRef.current || !workCanvasRef.current) return;
       const analysis = await analyzeVideoFrame(videoRef.current, workCanvasRef.current, performance.now());
+      if (analysis.status === 'SKIPPED_BUSY') return;
+      setMlTelemetry({
+        faceStatus: analysis.status,
+        faceCount: analysis.faceCount ?? 0,
+        headPose: analysis.headPose || 'UNKNOWN',
+        eyesClosed: Boolean(analysis.eyesClosed),
+        detectedObjects: analysis.detectedObjects || [],
+        latencyMs: analysis.latencyMs || 0,
+      });
       if (analysis.status === 'UNAVAILABLE' || analysis.status === 'ML_UNAVAILABLE') return;
+
+      if (analysis.detectedObjects && analysis.detectedObjects.length > 0) {
+        const topObj = analysis.detectedObjects[0];
+        await uploadEvidenceAndReport(
+          'UNAUTHORIZED_OBJECT',
+          `Unauthorized object detected (${topObj.label}).`,
+          topObj.score
+        );
+      }
 
       if (analysis.status === 'CAMERA_OBSTRUCTION') {
         obstructedSeconds += 2;
@@ -438,8 +581,22 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
       }
     }, 2000);
 
-    const onOnline = () => {
+    const onOnline = async () => {
       setNetworkOnline(true);
+      if (offlineEventQueueRef.current.length > 0) {
+        const queued = [...offlineEventQueueRef.current];
+        offlineEventQueueRef.current = [];
+        for (const ev of queued) {
+          try {
+            await apiFetch(`/api/exams/sessions/${session.id}/proctor-event`, {
+              method: 'POST',
+              body: JSON.stringify(ev),
+            });
+          } catch {
+            offlineEventQueueRef.current.push(ev);
+          }
+        }
+      }
       apiFetch(`/api/exams/sessions/${session.id}/proctor-event`, {
         method: 'POST',
         body: JSON.stringify({ type: 'NETWORK_RECONNECTED', severity: 'info', details: 'Network connection restored.' }),
@@ -828,14 +985,35 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
         {/* Right Sidebar: Live Camera + 4-Color Question Palette */}
         <div style={{ display: 'grid', gap: 14 }}>
           <div className="cp-card" style={{ padding: 12, textAlign: 'center' }}>
-            <div style={{ position: 'relative', borderRadius: 8, overflow: 'hidden', background: '#0f172a' }}>
+            <div style={{ position: 'relative', borderRadius: 8, overflow: 'hidden', background: '#0f172a', minHeight: 160 }}>
               <video
                 ref={videoRef}
                 autoPlay
                 muted
                 playsInline
-                style={{ width: '100%', height: 150, objectFit: 'cover', display: 'block' }}
+                style={{ width: '100%', height: 160, objectFit: 'cover', display: 'block', transform: 'scaleX(-1)' }}
               />
+              {cameraState !== CAMERA_STATES.ACTIVE && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'rgba(15, 23, 42, 0.88)',
+                    color: '#F8FAFC',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 12,
+                    fontSize: 12,
+                    gap: 6,
+                  }}
+                >
+                  <Camera size={22} color="#94A3B8" />
+                  <div style={{ fontWeight: 700 }}>{CAMERA_STATE_LABELS[cameraState] || 'Camera unavailable'}</div>
+                  {cameraErrorMsg && <div style={{ fontSize: 11, color: '#CBD5E1' }}>{cameraErrorMsg}</div>}
+                </div>
+              )}
               {inVideoWarning && (
                 <div
                   role="alert"
@@ -863,8 +1041,24 @@ export default function ProctoredExamRunner({ apiFetch, assessment, onExit }) {
                 </div>
               )}
             </div>
-            <div style={{ fontSize: 11, color: 'var(--cp-text-muted)', marginTop: 6 }}>
-              Live Proctoring Feed ({securityGate.mlModel === 'mediapipe' ? 'MediaPipe AI' : 'Active'})
+            <div style={{ fontSize: 11, color: 'var(--cp-text-muted)', marginTop: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span>
+                Live Proctoring Feed ({securityGate.mlModel === 'mediapipe' ? 'MediaPipe AI' : 'Active'})
+              </span>
+              {availableCameras.length > 1 && (
+                <select
+                  aria-label="Select camera"
+                  value={selectedCameraId}
+                  onChange={(e) => handleSwitchCamera(e.target.value)}
+                  style={{ fontSize: 10.5, padding: '2px 4px', borderRadius: 4, border: '1px solid #cbd5e1', maxWidth: 120 }}
+                >
+                  {availableCameras.map((cam) => (
+                    <option key={cam.deviceId} value={cam.deviceId}>
+                      {cam.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 

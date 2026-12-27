@@ -103,6 +103,7 @@ function ensureExamCollections(db) {
   db.examRetakeRequests ||= [];
   db.examEvidence ||= [];
   db.systemVerificationSessions ||= [];
+  db.examComplaints ||= [];
   db.examPolicy = { ...DEFAULT_POLICY, ...(db.examPolicy || {}) };
   return db;
 }
@@ -826,6 +827,200 @@ export function createExamRouter({ readDb, writeDb, requireCandidateAuth, verify
     db.examPolicy = { ...db.examPolicy, ...(req.body || {}) };
     writeDb(db);
     res.json({ policy: db.examPolicy });
+  });
+
+  // ==========================================
+  // COMPLAINT & GRIEVANCE MANAGEMENT
+  // ==========================================
+  const COMPLAINT_STATUSES = [
+    'Submitted',
+    'Acknowledged',
+    'Under Review',
+    'Investigation',
+    'Resolved',
+    'Rejected',
+    'Closed',
+  ];
+
+  // Candidate: Submit a complaint routed to the conducting company
+  router.post('/complaints', requireCandidateAuth, (req, res) => {
+    const {
+      assessmentId,
+      sessionId,
+      category,
+      subject,
+      description,
+      incidentRef,
+      screenshotDataUrl,
+    } = req.body || {};
+
+    if (!category || !subject || !description) {
+      return res.status(400).json({ error: 'Category, subject, and description are required.' });
+    }
+
+    const db = ensureExamCollections(readDb());
+    const assessment = (db.examAssessments || []).find((a) => a.id === assessmentId);
+    const session = sessionId
+      ? (db.examSessions || []).find((s) => s.id === sessionId && s.candidateId === req.candidateId)
+      : null;
+
+    const companyId = assessment?.companyId || session?.companyId || 'jobnest-campus';
+    const companyName = assessment?.provider || session?.provider || 'JobNest Campus';
+    const examTitle = assessment?.title || session?.title || 'Online Assessment';
+    const candidate = (db.candidates || []).find((c) => c.id === req.candidateId);
+
+    const referenceNumber = `GRV-${Date.now().toString(36).toUpperCase()}-${crypto
+      .randomBytes(2)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    const complaint = {
+      id: `cmp-${crypto.randomUUID()}`,
+      referenceNumber,
+      candidateId: req.candidateId,
+      candidateName: candidate?.name || req.candidateName || 'Candidate',
+      candidateEmail: candidate?.email || req.candidateEmail || '',
+      assessmentId: assessmentId || session?.assessmentId || null,
+      examTitle,
+      sessionId: sessionId || null,
+      companyId,
+      companyName,
+      category: String(category).trim(),
+      subject: String(subject).trim().slice(0, 200),
+      description: String(description).trim().slice(0, 4000),
+      incidentRef: incidentRef ? String(incidentRef).trim() : null,
+      screenshotDataUrl: screenshotDataUrl && String(screenshotDataUrl).startsWith('data:image/')
+        ? String(screenshotDataUrl).slice(0, 500000)
+        : null,
+      status: 'Submitted',
+      assignedTo: null,
+      internalNotes: [],
+      resolutionDetails: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      auditHistory: [
+        {
+          timestamp: new Date().toISOString(),
+          actorId: req.candidateId,
+          actorScope: 'candidate',
+          action: 'SUBMITTED',
+          details: `Complaint submitted and routed to ${companyName}.`,
+        },
+      ],
+    };
+
+    db.examComplaints.unshift(complaint);
+    writeDb(db);
+    res.status(201).json({ complaint });
+  });
+
+  // Candidate: Track my complaints
+  router.get('/complaints/my', requireCandidateAuth, (req, res) => {
+    const db = ensureExamCollections(readDb());
+    const complaints = (db.examComplaints || []).filter((c) => c.candidateId === req.candidateId);
+    res.json({ complaints });
+  });
+
+  // Company / Admin: List received complaints (tenant-isolated)
+  router.get('/complaints/company', requireExamAdminAuth, (req, res) => {
+    const db = ensureExamCollections(readDb());
+    const { category, status, search } = req.query || {};
+    let list = db.examComplaints || [];
+
+    if (req.adminScope === 'company') {
+      list = list.filter((c) => c.companyId === req.adminId);
+    }
+    if (category) {
+      list = list.filter((c) => c.category === category);
+    }
+    if (status) {
+      list = list.filter((c) => c.status === status);
+    }
+    if (search) {
+      const q = String(search).toLowerCase();
+      list = list.filter(
+        (c) =>
+          c.referenceNumber?.toLowerCase().includes(q) ||
+          c.candidateName?.toLowerCase().includes(q) ||
+          c.candidateEmail?.toLowerCase().includes(q) ||
+          c.subject?.toLowerCase().includes(q)
+      );
+    }
+
+    res.json({ complaints: list });
+  });
+
+  // Company / Admin: Update complaint status, assignment, notes, or resolution
+  router.patch('/complaints/:id', requireExamAdminAuth, (req, res) => {
+    const db = ensureExamCollections(readDb());
+    const complaint = (db.examComplaints || []).find((c) => c.id === req.params.id);
+    if (!complaint) {
+      return res.status(404).json({ error: 'Complaint not found.' });
+    }
+    if (req.adminScope === 'company' && complaint.companyId !== req.adminId) {
+      return res.status(403).json({ error: 'Forbidden. You cannot access another company’s complaints.' });
+    }
+
+    const { status, assignedTo, internalNote, resolutionDetails } = req.body || {};
+    const now = new Date().toISOString();
+
+    if (status) {
+      if (!COMPLAINT_STATUSES.includes(status)) {
+        return res.status(400).json({ error: `Invalid status. Allowed: ${COMPLAINT_STATUSES.join(', ')}` });
+      }
+      complaint.status = status;
+      complaint.auditHistory.push({
+        timestamp: now,
+        actorId: req.adminId,
+        actorScope: req.adminScope,
+        action: 'STATUS_UPDATED',
+        details: `Status changed to ${status}`,
+      });
+    }
+
+    if (assignedTo !== undefined) {
+      complaint.assignedTo = assignedTo || null;
+      complaint.auditHistory.push({
+        timestamp: now,
+        actorId: req.adminId,
+        actorScope: req.adminScope,
+        action: 'ASSIGNED',
+        details: assignedTo ? `Assigned to ${assignedTo}` : 'Unassigned',
+      });
+    }
+
+    if (internalNote) {
+      complaint.internalNotes ||= [];
+      complaint.internalNotes.push({
+        id: `note-${crypto.randomUUID()}`,
+        authorId: req.adminId,
+        authorScope: req.adminScope,
+        text: String(internalNote).trim().slice(0, 2000),
+        createdAt: now,
+      });
+      complaint.auditHistory.push({
+        timestamp: now,
+        actorId: req.adminId,
+        actorScope: req.adminScope,
+        action: 'NOTE_ADDED',
+        details: 'Internal investigation note added.',
+      });
+    }
+
+    if (resolutionDetails !== undefined) {
+      complaint.resolutionDetails = resolutionDetails ? String(resolutionDetails).trim().slice(0, 3000) : null;
+      complaint.auditHistory.push({
+        timestamp: now,
+        actorId: req.adminId,
+        actorScope: req.adminScope,
+        action: 'RESOLUTION_RECORDED',
+        details: 'Resolution details updated.',
+      });
+    }
+
+    complaint.updatedAt = now;
+    writeDb(db);
+    res.json({ complaint });
   });
 
   return router;
